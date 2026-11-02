@@ -1,0 +1,88 @@
+"use strict";
+
+const Joi = require("joi");
+const theme = require("./theme");
+
+const optionalText = (max) => Joi.string().trim().max(max).allow("", null);
+
+// Every tenant setting key, its schema, its defaults, and which fields are secrets.
+// Secret fields are encrypted at rest and only ever returned masked.
+const SETTINGS = {
+  theme: {
+    schema: theme.schema,
+    defaults: theme.DEFAULT_THEME,
+  },
+  branding: {
+    schema: Joi.object({
+      legal_name: optionalText(200),
+      gstin: Joi.string().trim().uppercase().pattern(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/).allow("", null)
+        .messages({ "string.pattern.base": "GSTIN must be a valid 15-character GSTIN" }),
+      address: optionalText(500),
+      phone: optionalText(20),
+      email: Joi.string().trim().email().max(150).allow("", null),
+      logo_url: optionalText(500),
+      favicon_url: optionalText(500),
+    }),
+    defaults: {},
+  },
+  seo: {
+    schema: Joi.object({
+      title: optionalText(70),
+      description: optionalText(160),
+      keywords: optionalText(255),
+    }),
+    defaults: {},
+  },
+  checkout: {
+    schema: Joi.object({
+      min_order_value: Joi.number().min(0).default(0),
+      flat_shipping_fee: Joi.number().min(0).default(0),
+      free_shipping_above: Joi.number().min(0).allow(null),
+    }),
+    defaults: { min_order_value: 0, flat_shipping_fee: 0, free_shipping_above: null },
+  },
+  // About / Terms / Privacy / Refund text, shown at /pages/:slug until the
+  // cms_pages module is built (screen 34). Seeded at provisioning.
+  legal: {
+    schema: Joi.object(Object.fromEntries(["about", "terms", "privacy", "refund"].map((page) => [
+      page,
+      Joi.object({ title: Joi.string().trim().max(120).required(), body: Joi.string().max(50000).allow("") }),
+    ]))),
+    defaults: {},
+  },
+  razorpay: {
+    schema: Joi.object({
+      mode: Joi.string().valid("test", "live").default("test"),
+      key_id: Joi.string().trim().pattern(/^rzp_(test|live)_[A-Za-z0-9]+$/).allow("", null)
+        .messages({ "string.pattern.base": "Razorpay key id must start with rzp_test_ or rzp_live_" }),
+      key_secret: optionalText(200),
+      webhook_secret: optionalText(200),
+    }),
+    defaults: { mode: "test" },
+    secretFields: ["key_secret", "webhook_secret"],
+  },
+  smtp: {
+    schema: Joi.object({
+      host: optionalText(200),
+      port: Joi.number().integer().min(1).max(65535).default(587),
+      secure: Joi.boolean().default(false),
+      user: optionalText(200),
+      pass: optionalText(200),
+      from: optionalText(200),
+    }),
+    defaults: { port: 587, secure: false },
+    secretFields: ["pass"],
+  },
+  centrix: {
+    schema: Joi.object({
+      api_url: Joi.string().trim().uri().allow("", null),
+      client_id: optionalText(200),
+      client_secret: optionalText(200),
+      scope: optionalText(200),
+    }),
+    defaults: {},
+    secretFields: ["client_secret"],
+  },
+};
+
+module.exports = { SETTINGS };

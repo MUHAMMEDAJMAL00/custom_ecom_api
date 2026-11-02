@@ -1,0 +1,104 @@
+"use strict";
+
+const { Op } = require("sequelize");
+const env = require("../config/env");
+const { TENANT_STATUS } = require("../config/constants");
+const AppError = require("../utils/AppError");
+const { runWithTenant } = require("../utils/tenantContext");
+
+// Finds the tenant for a request before any tenant data is touched (task1.md §7.2).
+// Production: from the Host header, via verified tenant_domains rows only.
+// Development/test: X-Tenant header or ?tenant=<slug> may pick the tenant instead.
+// The only place that knows how a tenant is located, so a database-per-tenant
+// option can be added here later without touching the modules.
+
+const CACHE_MS = 60 * 1000;
+const hostCache = new Map(); // host -> { tenantId, expires }
+const tenantCache = new Map(); // tenantId -> { tenant, expires }
+
+const TENANT_ATTRIBUTES = ["id", "public_id", "name", "slug", "status", "currency", "timezone", "locale", "layout_template", "logo_url", "favicon_url", "email", "phone"];
+
+function cached(map, key) {
+  const hit = map.get(key);
+  return hit && hit.expires > Date.now() ? hit : null;
+}
+
+/** Host without port, lowercased, or null. */
+function hostOf(req) {
+  const raw = (req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+  return raw.replace(/:\d+$/, "") || null;
+}
+
+async function tenantIdForHost(host) {
+  if (!host) return null;
+  const hit = cached(hostCache, host);
+  if (hit) return hit.tenantId;
+  const { TenantDomain } = require("../database/index");
+  const row = await TenantDomain.findOne({
+    where: { domain: host, verified_at: { [Op.ne]: null } },
+    attributes: ["tenant_id"],
+    raw: true,
+  });
+  const tenantId = row ? row.tenant_id : null;
+  hostCache.set(host, { tenantId, expires: Date.now() + CACHE_MS });
+  return tenantId;
+}
+
+async function tenantIdForSlug(slug) {
+  const { Tenant } = require("../database/index");
+  const row = await Tenant.findOne({ where: { slug: String(slug).toLowerCase() }, attributes: ["id"], raw: true });
+  return row ? row.id : null;
+}
+
+async function loadTenant(tenantId) {
+  const hit = cached(tenantCache, tenantId);
+  if (hit) return hit.tenant;
+  const { Tenant } = require("../database/index");
+  const tenant = await Tenant.findByPk(tenantId, { attributes: TENANT_ATTRIBUTES, raw: true });
+  tenantCache.set(tenantId, { tenant, expires: Date.now() + CACHE_MS });
+  return tenant;
+}
+
+/** Call after a tenant's status, profile or domains change. */
+function forgetTenant(tenantId) {
+  if (tenantId) tenantCache.delete(tenantId);
+  else tenantCache.clear();
+  hostCache.clear();
+}
+
+/** The tenant row for a request (no status check), or null. */
+async function findTenantForRequest(req) {
+  let tenantId = null;
+  const picked = env.platform.allowTenantHeader && (req.headers["x-tenant"] || req.query.tenant);
+  if (picked) tenantId = await tenantIdForSlug(picked);
+  else tenantId = await tenantIdForHost(hostOf(req));
+  return tenantId ? loadTenant(tenantId) : null;
+}
+
+/** Throws the storefront/admin "shop unavailable" errors (screen 36). */
+function assertUsable(tenant) {
+  if (!tenant || tenant.status === TENANT_STATUS.DELETED) {
+    throw new AppError("There is no shop at this address.", 404, "tenant_not_found");
+  }
+  if (tenant.status === TENANT_STATUS.SUSPENDED) {
+    throw new AppError("This shop is temporarily unavailable. Please check back later.", 423, "tenant_suspended");
+  }
+  if (tenant.status !== TENANT_STATUS.ACTIVE) {
+    throw new AppError("This shop is being set up.", 503, "tenant_not_ready");
+  }
+}
+
+async function resolveTenant(req, res, next) {
+  try {
+    const tenant = await findTenantForRequest(req);
+    assertUsable(tenant);
+    req.tenant = tenant;
+    req.tenantId = tenant.id;
+  } catch (err) {
+    return next(err);
+  }
+  // Everything after this runs in the tenant's context (database/tenantScope.js)
+  runWithTenant(req.tenantId, () => next(), { shopName: req.tenant.name });
+}
+
+module.exports = { resolveTenant, forgetTenant, findTenantForRequest, hostOf };
