@@ -3,7 +3,7 @@ const Joi = require("joi");
 const createProduct = Joi.object({
   category_id: Joi.number().integer().allow(null),
   tax_group_id: Joi.number().integer().allow(null),
-  /* ✔ NEW */
+  /* âœ” NEW */
   discount_id: Joi.number().integer().allow(null),
   name: Joi.string().max(200).required(),
   sku: Joi.string()
@@ -24,6 +24,7 @@ const createProduct = Joi.object({
   tax_rate: Joi.number().precision(2).min(0).max(100).default(0),
   tax_included: Joi.number().valid(0, 1).default(0),
   image_url: Joi.string().allow("", null),
+  gallery_urls: Joi.array().items(Joi.string().max(1000)).max(12).allow(null),
   is_active: Joi.number().valid(0, 1).default(1),
   is_service: Joi.number().valid(0, 1).default(0),
   alert_quantity: Joi.number().integer().min(0).default(5),
@@ -52,7 +53,7 @@ const createProduct = Joi.object({
 const updateProduct = Joi.object({
   category_id: Joi.number().integer().allow(null),
   tax_group_id: Joi.number().integer().allow(null),
-  /* ✔ NEW */
+  /* âœ” NEW */
   discount_id: Joi.number().integer().allow(null),
   name: Joi.string().max(200),
   sku: Joi.string()
@@ -73,6 +74,7 @@ const updateProduct = Joi.object({
   tax_rate: Joi.number().precision(2).min(0).max(100),
   tax_included: Joi.number().valid(0, 1),
   image_url: Joi.string().allow("", null),
+  gallery_urls: Joi.array().items(Joi.string().max(1000)).max(12).allow(null),
   is_active: Joi.number().valid(0, 1),
   is_service: Joi.number().valid(0, 1),
   alert_quantity: Joi.number().integer().min(0),

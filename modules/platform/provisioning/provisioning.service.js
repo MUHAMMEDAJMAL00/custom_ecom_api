@@ -27,6 +27,7 @@ const { DEFAULT_THEME } = require("../../settings/theme");
 const audit = require("../audit/platform-audit.service");
 const { seedBranchAccounts } = require("../../accounting/chartOfAccounts.seed");
 const { seedStarterContent } = require("./starter.service");
+const { ensureTemplateSections } = require("../../homeSections/homeSections.service");
 const mail = require("../../../services/mail.service");
 
 // Creates a complete shop from the Create Tenant wizard (task1.md §11, screen 04).
@@ -323,6 +324,13 @@ async function runProvisioning(tenant, payload, { ownerPassword, req }) {
     mark("media", "failed", err.message); // not fatal: uploads create the folder again
   }
   if (payload.starter_content === false) {
+    // The layout's home sections are structure, not sample content: always create them,
+    // so the shop can fill them in Website → Home Sections.
+    try {
+      await ensureTemplateSections(tenant.id, tenant.layout_template);
+    } catch (err) {
+      console.error("[provisioning] home sections:", err.message);
+    }
     mark("starter", "skipped", "Not requested.");
   } else {
     try {

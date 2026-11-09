@@ -5,6 +5,7 @@ const router = express.Router();
 const controller = require("./tenants.controller");
 const schema = require("./tenants.validation");
 const validate = require("../../../middleware/validate");
+const userSchema = require("../../users/users.validation");
 const { requirePlatformPermission } = require("../../../middleware/platformAuth");
 
 const can = requirePlatformPermission;
@@ -40,5 +41,18 @@ router.post("/:id/domains", can("tenant_domains", "update"), validate(schema.add
 router.post("/:id/domains/:domainId/verify", can("tenant_domains", "update"), controller.verifyDomain);
 router.patch("/:id/domains/:domainId", can("tenant_domains", "update"), validate(schema.updateDomain), controller.updateDomain);
 router.delete("/:id/domains/:domainId", can("tenant_domains", "update"), controller.removeDomain);
+
+// Shop users (owner, admins, staff) managed from the shop edit screen
+router.get("/:id/users", canRead, controller.listUsers);
+router.post("/:id/users", canUpdate, validate(userSchema.createUser), controller.createUser);
+router.patch("/:id/users/:userId", canUpdate, validate(userSchema.updateUser), controller.updateUser);
+
+// Shop roles and their permissions, from the same screen
+router.get("/:id/roles", canRead, controller.listRoles);
+router.post("/:id/roles", canUpdate, validate(schema.createRole), controller.createRole);
+router.patch("/:id/roles/:roleId", canUpdate, validate(schema.updateRole), controller.updateRole);
+router.delete("/:id/roles/:roleId", canUpdate, controller.removeRole);
+router.get("/:id/roles/:roleId/permissions", canRead, controller.getRolePermissions);
+router.put("/:id/roles/:roleId/permissions", canUpdate, validate(schema.setRolePermissions), controller.setRolePermissions);
 
 module.exports = router;

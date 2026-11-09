@@ -29,7 +29,7 @@ module.exports = {
     STAFF: "staff",
   },
 
-  LAYOUT_TEMPLATES: ["classic", "minimal"],
+  LAYOUT_TEMPLATES: ["classic", "minimal", "electro"],
 
   // Never usable as a tenant slug / subdomain
   RESERVED_SLUGS: ["www", "admin", "api", "app", "platform", "mail", "static", "cdn", "tenants"],

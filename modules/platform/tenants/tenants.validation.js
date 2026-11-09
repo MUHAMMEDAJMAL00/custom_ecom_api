@@ -77,4 +77,17 @@ const setModules = Joi.object({ modules: Joi.array().items(Joi.string().trim().m
 const addDomain = Joi.object({ domain: Joi.string().trim().max(253).required() });
 const updateDomain = Joi.object({ is_primary: Joi.boolean().valid(true).required() });
 
-module.exports = { createTenant, checkSlug, updateTenant, suspend, remove, setModules, addDomain, updateDomain };
+// Shop roles from the shop edit screen (same name rule as the shop's own roles screen)
+const roleName = Joi.string().trim().pattern(/^[a-z0-9_ -]+$/i).min(2).max(50)
+  .messages({ "string.pattern.base": "Role name may contain letters, numbers, spaces, underscore and hyphen" });
+const permissionIds = Joi.array().items(Joi.number().integer().positive()).max(1000);
+const createRole = Joi.object({
+  name: roleName.required(),
+  description: Joi.string().trim().max(500).allow("", null),
+  permission_ids: permissionIds,
+  copy_from_role_id: Joi.number().integer().positive(),
+});
+const updateRole = Joi.object({ name: roleName, description: Joi.string().trim().max(500).allow("", null) }).min(1);
+const setRolePermissions = Joi.object({ permission_ids: permissionIds.required() });
+
+module.exports = { createTenant, checkSlug, updateTenant, suspend, remove, setModules, addDomain, updateDomain, createRole, updateRole, setRolePermissions };

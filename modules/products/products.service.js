@@ -146,6 +146,7 @@ const getAllProducts = async ({
   is_active,
   category_id,
   brand_id,
+  brand_ids,
   product_ids, // limit to these ids (storefront offer pages)
   seller_id,
   min_price,
@@ -158,7 +159,11 @@ const getAllProducts = async ({
   const where = {};
   // Storefront: hide products of sellers that are not (or no longer) approved
   if (publicCatalog) where[Op.and] = [APPROVED_SELLER_CLAUSE];
-  if (brand_id) where.brand_id = parseInt(brand_id, 10);
+  if (Array.isArray(brand_ids) && brand_ids.length) {
+    where.brand_id = { [Op.in]: brand_ids.map((id) => parseInt(id, 10)).filter(Boolean) };
+  } else if (brand_id) {
+    where.brand_id = parseInt(brand_id, 10);
+  }
   // seller_id: a number scopes to one seller; "platform" = products sold by the shop itself
   if (seller_id === "platform") where.seller_id = null;
   else if (seller_id) where.seller_id = parseInt(seller_id, 10);
@@ -174,7 +179,8 @@ const getAllProducts = async ({
   } else {
     where.is_active = 1;
   }
-  if (category_id) where.category_id = parseInt(category_id);
+  // A category includes its sub-categories (a parent category page lists their products too)
+  if (category_id) where.category_id = await categoryWithDescendants(parseInt(category_id, 10));
   if (Array.isArray(product_ids)) where.id = product_ids;
   if (search) {
     where[Op.or] = [
@@ -1356,6 +1362,18 @@ const INTERNAL_PRODUCT_FIELDS = ["purchase_price", "store_id", "alert_quantity",
  * Public (storefront) shape of a product. Stock is summed across stores per variant,
  * so shoppers see availability without per-store inventory or cost data.
  */
+/** Ids of a category and every category below it (tenant-scoped by the database hooks). */
+async function categoryWithDescendants(rootId) {
+  const ids = [rootId];
+  let level = [rootId];
+  for (let depth = 0; level.length && depth < 10; depth++) {
+    const children = await Category.findAll({ where: { parent_id: level }, attributes: ["id"], raw: true });
+    level = children.map((c) => c.id).filter((id) => !ids.includes(id));
+    ids.push(...level);
+  }
+  return ids;
+}
+
 const toPublicProduct = (product) => {
   const plain = product && product.toJSON ? product.toJSON() : { ...product };
   for (const f of INTERNAL_PRODUCT_FIELDS) delete plain[f];

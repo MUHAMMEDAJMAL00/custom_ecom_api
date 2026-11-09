@@ -3,6 +3,8 @@
 const asyncHandler = require("../../../utils/asyncHandler");
 const service = require("./tenants.service");
 const provisioning = require("../provisioning/provisioning.service");
+const tenantUsers = require("./tenant-users.service");
+const tenantRoles = require("./tenant-roles.service");
 
 const id = (req) => parseInt(req.params.id, 10);
 
@@ -97,6 +99,45 @@ const removeDomain = asyncHandler(async (req, res) => {
   res.json({ success: true, message: data.message });
 });
 
+const listUsers = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await tenantUsers.list(id(req)) });
+});
+
+const createUser = asyncHandler(async (req, res) => {
+  res.status(201).json({ success: true, message: "User created", data: await tenantUsers.create(id(req), req.body, req) });
+});
+
+const updateUser = asyncHandler(async (req, res) => {
+  res.json({ success: true, message: "User updated", data: await tenantUsers.update(id(req), parseInt(req.params.userId, 10), req.body, req) });
+});
+
+const roleId = (req) => parseInt(req.params.roleId, 10);
+
+const listRoles = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await tenantRoles.list(id(req)) });
+});
+
+const createRole = asyncHandler(async (req, res) => {
+  res.status(201).json({ success: true, message: "Role created", data: await tenantRoles.create(id(req), req.body, req) });
+});
+
+const updateRole = asyncHandler(async (req, res) => {
+  res.json({ success: true, message: "Role updated", data: await tenantRoles.update(id(req), roleId(req), req.body, req) });
+});
+
+const removeRole = asyncHandler(async (req, res) => {
+  const data = await tenantRoles.remove(id(req), roleId(req), req);
+  res.json({ success: true, message: data.message });
+});
+
+const getRolePermissions = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await tenantRoles.getPermissions(id(req), roleId(req)) });
+});
+
+const setRolePermissions = asyncHandler(async (req, res) => {
+  res.json({ success: true, message: "Permissions saved", data: await tenantRoles.setPermissions(id(req), roleId(req), req.body.permission_ids, req) });
+});
+
 module.exports = {
   list,
   create,
@@ -118,4 +159,13 @@ module.exports = {
   verifyDomain,
   updateDomain,
   removeDomain,
+  listUsers,
+  createUser,
+  updateUser,
+  listRoles,
+  createRole,
+  updateRole,
+  removeRole,
+  getRolePermissions,
+  setRolePermissions,
 };

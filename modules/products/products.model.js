@@ -54,6 +54,8 @@ module.exports = (sequelize) => {
       tax_rate: { type: DataTypes.DECIMAL(5, 2), defaultValue: 0.0 },
       tax_included: { type: DataTypes.TINYINT, defaultValue: 0 },
       image_url: { type: DataTypes.TEXT },
+      // Extra photos after the main image_url, in display order
+      gallery_urls: { type: DataTypes.JSON, allowNull: true },
       is_active: { type: DataTypes.TINYINT, defaultValue: 1 },
       is_service: { type: DataTypes.TINYINT, defaultValue: 0 },
       alert_quantity: { type: DataTypes.INTEGER, defaultValue: 5 },

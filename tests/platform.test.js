@@ -133,6 +133,111 @@ test("a token from shop A is refused on shop B", async () => {
   assert.equal(own.body.data.tenant.slug, "alpha");
 });
 
+test("super admin creates shop users and edits the owner's email and password", async () => {
+  const path = `/platform/tenants/${shops.alpha.id}/users`;
+  const listed = await api("GET", path, { token: platformToken });
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  const owner = listed.body.data.users.find((u) => u.is_owner);
+  assert.ok(owner, "owner is listed");
+  assert.ok(!listed.body.data.roles.some((r) => r.name === "owner"), "owner role is not offered");
+  const adminRole = listed.body.data.roles.find((r) => r.name === "admin");
+
+  const created = await api("POST", path, {
+    token: platformToken,
+    body: { name: "Alpha Admin", username: "alpha.admin", email: "Admin@Alpha-Shop.com", password: "alpha-admin-pass", role_id: adminRole.id },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(created.body.data.email, "admin@alpha-shop.com");
+  assert.equal(created.body.data.role.name, "admin");
+  assert.equal(await db.UserStoreAssign.count({ where: { tenant_id: shops.alpha.id, user_id: created.body.data.id } }), 1, "assigned to the branch");
+
+  const dup = await api("POST", path, {
+    token: platformToken,
+    body: { name: "Again", username: "alpha.admin", password: "alpha-admin-pass", role_id: adminRole.id },
+  });
+  assert.equal(dup.status, 409);
+  assert.match(dup.body.message, /username is already used/);
+
+  const login = await api("POST", "/auth/login", { tenant: "alpha", body: { username: "alpha.admin", password: "alpha-admin-pass" } });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  const elsewhere = await api("POST", "/auth/login", { tenant: "beta", body: { username: "alpha.admin", password: "alpha-admin-pass" } });
+  assert.equal(elsewhere.status, 401, "the user belongs to alpha only");
+
+  const betaRole = (await api("GET", `/platform/tenants/${shops.beta.id}/users`, { token: platformToken })).body.data.roles[0];
+  const foreignRole = await api("POST", path, {
+    token: platformToken,
+    body: { name: "Wrong Role", username: "wrong.role", password: "alpha-admin-pass", role_id: betaRole.id },
+  });
+  assert.equal(foreignRole.status, 404, "another shop's role is refused");
+
+  const demote = await api("PATCH", `${path}/${owner.id}`, { token: platformToken, body: { role_id: adminRole.id } });
+  assert.equal(demote.status, 403, "the owner keeps the owner role");
+
+  const edited = await api("PATCH", `${path}/${owner.id}`, {
+    token: platformToken,
+    body: { email: "new-owner@alpha-shop.com", password: "alpha-owner-pass-2" },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.equal(edited.body.data.email, "new-owner@alpha-shop.com");
+  assert.equal((await api("GET", "/auth/me", { tenant: "alpha", token: shops.alpha.ownerToken })).status, 401, "old sessions end");
+  const relogin = await loginOwner("alpha", "alpha-owner-pass-2");
+  assert.equal(relogin.status, 200, JSON.stringify(relogin.body));
+  shops.alpha.ownerToken = relogin.body.data.token;
+});
+
+test("super admin creates shop roles, sets their permissions and gives them to users", async () => {
+  const base = `/platform/tenants/${shops.alpha.id}/roles`;
+  const roles = (await api("GET", base, { token: platformToken })).body.data;
+  const owner = roles.find((r) => r.name === "owner");
+  const manager = roles.find((r) => r.name === "manager");
+
+  const copied = await api("POST", base, { token: platformToken, body: { name: "Cashier", copy_from_role_id: manager.id } });
+  assert.equal(copied.status, 201, JSON.stringify(copied.body));
+  const cashier = copied.body.data;
+  const managerPerms = (await api("GET", `${base}/${manager.id}/permissions`, { token: platformToken })).body.data.permissions;
+  let cashierPerms = (await api("GET", `${base}/${cashier.id}/permissions`, { token: platformToken })).body.data.permissions;
+  assert.deepEqual(
+    cashierPerms.filter((p) => p.granted).map((p) => p.id),
+    managerPerms.filter((p) => p.granted).map((p) => p.id),
+    "permissions copied from manager",
+  );
+
+  const productsRead = cashierPerms.find((p) => p.module === "products" && p.action === "read");
+  const saved = await api("PUT", `${base}/${cashier.id}/permissions`, { token: platformToken, body: { permission_ids: [productsRead.id] } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  cashierPerms = saved.body.data.permissions;
+  assert.deepEqual(cashierPerms.filter((p) => p.granted).map((p) => `${p.module}:${p.action}`), ["products:read"]);
+
+  const dup = await api("POST", base, { token: platformToken, body: { name: "Cashier" } });
+  assert.equal(dup.status, 409);
+  const ownerPerms = await api("PUT", `${base}/${owner.id}/permissions`, { token: platformToken, body: { permission_ids: [] } });
+  assert.equal(ownerPerms.status, 403, "owner keeps full access");
+  const otherShop = await api("GET", `/platform/tenants/${shops.beta.id}/roles/${cashier.id}/permissions`, { token: platformToken });
+  assert.equal(otherShop.status, 404, "a role is only reachable through its own shop");
+
+  const users = (await api("GET", `/platform/tenants/${shops.alpha.id}/users`, { token: platformToken })).body.data;
+  assert.ok(users.roles.some((r) => r.id === cashier.id), "new role is offered for users");
+  const user = await api("POST", `/platform/tenants/${shops.alpha.id}/users`, {
+    token: platformToken,
+    body: { name: "Till One", username: "till.one", password: "till-one-pass", role_id: cashier.id, must_change_password: false },
+  });
+  assert.equal(user.status, 201, JSON.stringify(user.body));
+  const login = await api("POST", "/auth/login", { tenant: "alpha", body: { username: "till.one", password: "till-one-pass" } });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  assert.equal((await api("GET", "/products", { tenant: "alpha", token: login.body.data.token })).status, 200, "can read products");
+  assert.equal(
+    (await api("POST", "/products", { tenant: "alpha", token: login.body.data.token, body: { name: "x" } })).status,
+    403,
+    "cannot create products",
+  );
+
+  const inUse = await api("DELETE", `${base}/${cashier.id}`, { token: platformToken });
+  assert.equal(inUse.status, 409, "a role with users cannot be deleted");
+  const spare = (await api("POST", base, { token: platformToken, body: { name: "Spare" } })).body.data;
+  assert.equal((await api("DELETE", `${base}/${spare.id}`, { token: platformToken })).status, 200);
+  assert.equal((await api("DELETE", `${base}/${owner.id}`, { token: platformToken })).status, 403, "system roles stay");
+});
+
 test("platform and staff tokens never cross over", async () => {
   const staffOnPlatform = await api("GET", "/platform/tenants", { token: shops.alpha.ownerToken });
   assert.equal(staffOnPlatform.status, 401);

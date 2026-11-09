@@ -161,14 +161,21 @@ const getProducts = async (req, res, next) => {
       if (offerPage.filter.category_id) category_id = offerPage.filter.category_id;
     }
     // brand: numeric id or slug (brand pages use the slug)
+    // brands: comma-separated slugs for the catalogue filter sidebar
     let brand_id;
-    if (req.query.brand) {
+    let brand_ids;
+    if (req.query.brands) {
+      const refs = String(req.query.brands).split(",").map((b) => b.trim()).filter(Boolean).slice(0, 30);
+      const brands = await Promise.all(refs.map((ref) => brandsService.findActiveByIdOrSlug(ref)));
+      brand_ids = brands.filter(Boolean).map((brand) => brand.id);
+      if (!brand_ids.length) return empty();
+    } else if (req.query.brand) {
       const brand = await brandsService.findActiveByIdOrSlug(req.query.brand);
       if (!brand) return empty();
       brand_id = brand.id;
     }
     const result = await productService.getAllProducts({
-      page, limit, search, category_id, brand_id, product_ids, min_price, max_price, sort,
+      page, limit, search, category_id, brand_id, brand_ids, product_ids, min_price, max_price, sort,
       is_active: 1,
       filterByStore: false,
       publicCatalog: true,

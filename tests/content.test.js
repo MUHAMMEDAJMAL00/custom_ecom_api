@@ -103,7 +103,12 @@ test("a new shop has starter content on its storefront", async () => {
 test("starter content can be skipped", async () => {
   const shop = await createShop("bare", { starter_content: false });
   assert.equal(stepOf(shop.run, "starter").status, "skipped");
-  assert.equal(await db.HomeSection.count({ where: { tenant_id: shop.id } }), 0);
+  // No sample content…
+  assert.equal(await db.Banner.count({ where: { tenant_id: shop.id } }), 0);
+  assert.equal(await db.Category.count({ where: { tenant_id: shop.id } }), 0);
+  assert.equal(await db.HomeSectionItem.count({ where: { tenant_id: shop.id } }), 0);
+  // …but the layout's (empty) home sections exist, ready to fill in
+  assert.ok((await db.HomeSection.count({ where: { tenant_id: shop.id } })) > 0);
 });
 
 test("changing the layout template adds that template's sections", async () => {

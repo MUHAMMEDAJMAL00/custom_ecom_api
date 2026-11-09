@@ -10,6 +10,8 @@
     "migrate": "sequelize-cli db:migrate",
     "migrate:undo": "sequelize-cli db:migrate:undo:all",
     "catalogue:sync": "node scripts/sync-catalogue.js",
+    "seed:demo-electro": "node scripts/seed-demo-electro.js",
+    "seed:demo-gallery": "node scripts/seed-demo-gallery.js",
     "create-platform-owner": "node scripts/create-platform-owner.js",
     "test": "node --test --test-concurrency=1 tests/"
   },
@@ -30,12 +32,12 @@
     "pdfkit": "^0.18.0",
     "razorpay": "^2.9.6",
     "sequelize": "^6.35.0",
+    "sequelize-cli": "^6.6.5",
     "sharp": "^0.34.5",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "nodemon": "^3.0.1",
-    "sequelize-cli": "^6.6.5",
     "sqlite3": "^5.1.7"
   }
 }
