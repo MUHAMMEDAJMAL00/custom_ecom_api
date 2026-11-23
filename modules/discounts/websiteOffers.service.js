@@ -128,10 +128,11 @@ const findOfferPage = async (public_id) => {
  * Best auto-apply offer (no coupon code) for these priced checkout lines, or null.
  * One offer per order; per-customer limits are respected.
  */
-const bestAutoOffer = async ({ store_id, customer_id, lines }) => {
+const bestAutoOffer = async ({ store_id, customer_id, customer_group = "all", lines }) => {
   const cart_total = lines.reduce((s, l) => s + l.unit_price * l.quantity, 0);
   const results = await getAutoApplyDiscounts(store_id, {
     cart_total,
+    customer_group,
     items: lines.map((l) => ({ product_id: l.product_id, category_id: l.category_id, quantity: l.quantity, unit_price: l.unit_price })),
   });
   const candidates = results.filter((r) => r.discount_amount > 0).sort((a, b) => b.discount_amount - a.discount_amount);

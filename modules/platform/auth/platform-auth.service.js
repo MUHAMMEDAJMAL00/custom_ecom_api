@@ -10,6 +10,8 @@ const { hashToken, randomToken } = require("../../../utils/secrets");
 const { forgetPlatformUser } = require("../../../middleware/platformAuth");
 
 const REFRESH_TOKEN_EXPIRY_DAYS = 30;
+// Compared when the account is missing, so response time does not reveal valid usernames
+const DUMMY_HASH = bcrypt.hashSync("no-such-account", env.bcrypt.saltRounds);
 const INVALID = { status: 401, message: "Invalid email or password" };
 
 async function publicUser(user) {
@@ -53,7 +55,10 @@ async function createSession(user, transaction) {
 
 async function login(email, password) {
   const user = await PlatformUser.findOne({ where: { email: email.toLowerCase() } });
-  if (!user) throw INVALID;
+  if (!user) {
+    await bcrypt.compare(password, DUMMY_HASH);
+    throw INVALID;
+  }
   if (!(await bcrypt.compare(password, user.password_hash))) throw INVALID;
   if (user.status !== "active") throw { status: 403, message: "Your account is disabled." };
   await user.update({ last_login_at: new Date() });
@@ -63,6 +68,13 @@ async function login(email, password) {
 /** Rotates the refresh token: the old one is used up, a new pair is returned. */
 async function refresh(rawToken) {
   if (!rawToken) throw { status: 401, message: "Refresh token required" };
+  // A used token presented again means it was stolen: end every session of that user
+  const spent = await PlatformRefreshToken.findOne({ where: { token_hash: hashToken(rawToken), used_at: { [Op.ne]: null } } });
+  if (spent) {
+    await PlatformRefreshToken.update({ used_at: new Date() }, { where: { platform_user_id: spent.platform_user_id, used_at: null } });
+    forgetPlatformUser(spent.platform_user_id);
+    throw { status: 401, message: "Session expired. Please login again." };
+  }
   return sequelize.transaction(async (t) => {
     const row = await PlatformRefreshToken.findOne({
       where: { token_hash: hashToken(rawToken), used_at: null, expires_at: { [Op.gt]: new Date() } },

@@ -3,9 +3,9 @@
 const Joi = require("joi");
 
 const text = (max) => Joi.string().trim().max(max).allow("", null);
-// Internal path (/catalog/...), page anchor (#value) or full https link
-const link = Joi.string().trim().max(300).pattern(/^(\/|#|https?:\/\/)/).allow("", null)
-  .messages({ "string.pattern.base": "Link must start with /, # or https://" });
+// Internal path (/catalog/...), page anchor (#value), full web link, or a phone/email action
+const link = Joi.string().trim().max(300).pattern(/^(\/|#|https?:\/\/|mailto:|tel:)/i).allow("", null)
+  .messages({ "string.pattern.base": "Link must start with /, #, https://, mailto: or tel:" });
 
 const updateSection = Joi.object({
   eyebrow: text(80),

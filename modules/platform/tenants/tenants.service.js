@@ -324,7 +324,7 @@ async function verifyDomain(tenantId, domainId, req) {
     records = [];
   }
   if (!records.includes(row.verify_token)) {
-    throw new AppError(`TXT record not found. Expected _platform-verify.${row.domain} = ${row.verify_token}; found: ${records.join(", ") || "nothing"}`, 422, "domain_unverified");
+    throw new AppError(`TXT record not found. Expected _platform-verify.${row.domain} = ${row.verify_token}${records.length ? " (other TXT records were found)" : ""}`, 422, "domain_unverified");
   }
   await row.update({ verified_at: new Date() });
   forgetTenant(tenantId);

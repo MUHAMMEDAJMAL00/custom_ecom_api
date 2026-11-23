@@ -25,6 +25,8 @@ module.exports = (sequelize) => {
       postal_code: { type: DataTypes.STRING(20) },
       date_of_birth: { type: DataTypes.DATEONLY },
       gender: { type: DataTypes.STRING(10) },
+      // Used by customer-group coupons and auto offers: all | member | vip | wholesale
+      customer_group: { type: DataTypes.STRING(20), allowNull: false, defaultValue: "all" },
       loyalty_points: { type: DataTypes.INTEGER, defaultValue: 0 },
       opening_balance: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0.0 },
       balance: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0.0 },

@@ -285,32 +285,40 @@ const getReturnById = async (id, store_id = null) => {
   return ret;
 };
 
-const getReturnByIdInternal = async (id) => getReturnById(id);
+// Stock and money already moved when the return was created; "rejected" is only reached via reverseReturn
+const VENDOR_RETURN_TRANSITIONS = { pending: ["approved", "completed"], approved: ["completed"], completed: [], rejected: [] };
 
-const updateStatus = async (id, status, user_id) => {
-  const ret = await getReturnByIdInternal(id);
-  const validStatuses = ["pending", "approved", "rejected", "completed"];
-  if (!validStatuses.includes(status)) throw new AppError(`Invalid status: ${status}`, 400);
-  await ret.update({ status });
-  return getReturnById(id);
+const updateStatus = async (id, status, user_id, store_id = null) => {
+  const ret = await getReturnById(id, store_id);
+  const allowed = VENDOR_RETURN_TRANSITIONS[ret.status] || [];
+  if (!allowed.includes(status)) throw new AppError(`Cannot change a ${ret.status} return to ${status}`, 400);
+  const [updated] = await VendorReturn.update({ status }, { where: { id: ret.id, status: ret.status } });
+  if (!updated) throw new AppError("Return was changed by someone else. Reload and try again.", 409);
+  return getReturnById(id, store_id);
 };
 
 const reverseReturn = async (id, user_id, store_id = null) => {
   const where = { id };
   if (store_id != null) where.store_id = parseInt(store_id, 10);
-  const vendorReturn = await VendorReturn.findOne({ where, include: [{ model: Product }] });
-  if (!vendorReturn) throw new AppError("Vendor return not found", 404);
-
-  const alreadyReversed = await StockMovement.findOne({
-    where: { movement_type: "vendor_return_reversal", reference_type: "vendor_return", reference_id: id },
-  });
-  if (alreadyReversed) throw new AppError("This vendor return has already been reversed", 409);
-
-  const qty = parseFloat(vendorReturn.quantity);
-  const refund = parseFloat(vendorReturn.refund_amount || 0);
-  const vid = vendorReturn.variant_id || null;
+  const found = await VendorReturn.findOne({ where, attributes: ["id"] });
+  if (!found) throw new AppError("Vendor return not found", 404);
 
   return sequelize.transaction(async (t) => {
+    // Lock the return so two reversals at once cannot both restore stock and money
+    const vendorReturn = await VendorReturn.findOne({
+      where: { id: found.id }, include: [{ model: Product }], transaction: t, lock: { level: t.LOCK.UPDATE, of: VendorReturn },
+    });
+    if (vendorReturn.status === "rejected") throw new AppError("This vendor return has already been reversed", 409);
+    const alreadyReversed = await StockMovement.findOne({
+      where: { movement_type: "vendor_return_reversal", reference_type: "vendor_return", reference_id: vendorReturn.id },
+      transaction: t,
+    });
+    if (alreadyReversed) throw new AppError("This vendor return has already been reversed", 409);
+
+    const qty = parseFloat(vendorReturn.quantity);
+    const refund = parseFloat(vendorReturn.refund_amount || 0);
+    const vid = vendorReturn.variant_id || null;
+
     // 1. Restore inventory
     let inventory = await ProductInventory.findOne({
       where: { product_id: vendorReturn.product_id, store_id: vendorReturn.store_id, variant_id: vid },

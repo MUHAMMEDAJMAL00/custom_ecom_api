@@ -96,11 +96,23 @@ const xlsxFilter = (_req, file, cb) => {
   cb(Object.assign(new Error("Only .xlsx or .xls files are allowed"), { statusCode: 400 }), false);
 };
 
-const uploadProductXlsx = multer({
+const xlsxUpload = multer({
   storage: multer.memoryStorage(),
   fileFilter: xlsxFilter,
   limits: { fileSize: 10 * 1024 * 1024 },
 }).single("file");
+
+// The extension is client-supplied; the bytes must be a ZIP (.xlsx) or OLE2 (.xls) container.
+const XLSX_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const XLS_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+const uploadProductXlsx = (req, res, next) => {
+  xlsxUpload(req, res, (err) => {
+    if (err || !req.file) return next(err);
+    const head = req.file.buffer.subarray(0, 8);
+    if (head.subarray(0, 4).equals(XLSX_MAGIC) || head.equals(XLS_MAGIC)) return next();
+    next(Object.assign(new Error("The file is not a valid Excel workbook"), { statusCode: 400 }));
+  });
+};
 
 module.exports = {
   uploadedUrl,

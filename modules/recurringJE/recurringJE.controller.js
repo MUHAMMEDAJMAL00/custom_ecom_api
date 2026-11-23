@@ -46,7 +46,7 @@ exports.getDue = async (req, res, next) => {
 
 exports.generate = async (req, res, next) => {
   try {
-    const data = await svc.generateDueJEs(req.storeId);
+    const data = await svc.generateDueJEs(req.storeId, req.tenant?.timezone);
     res.json({ success: true, data });
   } catch (err) { next(err); }
 };

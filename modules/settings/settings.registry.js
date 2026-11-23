@@ -37,9 +37,10 @@ const SETTINGS = {
     schema: Joi.object({
       min_order_value: Joi.number().min(0).default(0),
       flat_shipping_fee: Joi.number().min(0).default(0),
+      flat_shipping_cost: Joi.number().min(0).default(0),
       free_shipping_above: Joi.number().min(0).allow(null),
     }),
-    defaults: { min_order_value: 0, flat_shipping_fee: 0, free_shipping_above: null },
+    defaults: { min_order_value: 0, flat_shipping_fee: 0, flat_shipping_cost: 0, free_shipping_above: null },
   },
   // About / Terms / Privacy / Refund text, shown at /pages/:slug until the
   // cms_pages module is built (screen 34). Seeded at provisioning.

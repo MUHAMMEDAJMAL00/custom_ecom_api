@@ -4,19 +4,22 @@ const {
   CustomerPayment,
   Customer,
   Sale,
+  SalePayment,
   User,
   Return,
   sequelize,
 } = require("../../database/index");
 const AppError = require("../../utils/AppError");
+const { PROFIT_STATUSES } = require("../../utils/saleProfit");
 const auditLog = require("../auditLog/auditLog.service");
 const ledger  = require("../accountLedger/accountLedger.service");
 const fLedger = require("../shared/financialLedger.service");
+const { pageParams } = require("../../utils/paginate");
 
 // ─── Get All Payments ─────────────────────────────────────────────────────────
 exports.getAll = async ({ store_id, page = 1, limit = 20 } = {}) => {
   if (!store_id) throw new AppError("store_id is required", 400);
-  const offset = (parseInt(page) - 1) * parseInt(limit);
+  const paging = pageParams({ page, limit });
   const where = { store_id };
   const { count, rows } = await CustomerPayment.findAndCountAll({
     where,
@@ -26,14 +29,14 @@ exports.getAll = async ({ store_id, page = 1, limit = 20 } = {}) => {
       { model: User, attributes: ["id", "name"] },
     ],
     order: [["created_at", "DESC"]],
-    limit: parseInt(limit),
-    offset,
+    limit: paging.limit,
+    offset: paging.offset,
   });
   return {
     total: count,
-    page: parseInt(page),
-    limit: parseInt(limit),
-    total_pages: Math.ceil(count / parseInt(limit)),
+    page: paging.page,
+    limit: paging.limit,
+    total_pages: Math.ceil(count / paging.limit),
     data: rows,
   };
 };
@@ -89,7 +92,7 @@ exports.getByCustomer = async (customer_id, store_id) => {
 
   const totalDueWhere = {
     customer_id,
-    status: "completed",
+    status: { [Op.in]: [...PROFIT_STATUSES, "partial_return"] },
     due_amount: { [Op.gt]: 0 },
   };
   if (store_id != null) totalDueWhere.store_id = store_id;
@@ -108,7 +111,7 @@ exports.getByCustomer = async (customer_id, store_id) => {
 exports.getDueSales = async (customer_id, store_id) => {
   const where = {
     customer_id,
-    status: "completed",
+    status: { [Op.in]: [...PROFIT_STATUSES, "partial_return"] },
     due_amount: { [Op.gt]: 0 },
   };
   if (store_id != null) where.store_id = store_id;
@@ -139,17 +142,21 @@ exports.create = async (body, user_id, store_id) => {
 
   const customer = await Customer.findOne({ where: { id: customer_id, store_id } });
   if (!customer) throw new AppError("Customer not found", 404);
+  if (payment_method === "credit") throw new AppError("Credit is not a way to receive a payment", 400);
+  const payAmount = Math.round(parseFloat(amount) * 100) / 100;
+  if (!(payAmount > 0)) throw new AppError("Amount must be more than zero", 400);
 
   const result = await sequelize.transaction(async (t) => {
-    // If sale_id provided, validate that payment doesn't exceed invoice due
+    // The invoice must be this customer's, and the payment can't exceed what is still due
+    let sale = null;
     if (sale_id) {
-      const sale = await Sale.findOne({
-        where: { id: sale_id, store_id },
+      sale = await Sale.findOne({
+        where: { id: sale_id, store_id, customer_id },
         lock: t.LOCK.UPDATE,
         transaction: t,
       });
-      if (!sale) throw new AppError("Sale not found", 404);
-      if (parseFloat(amount) > parseFloat(sale.due_amount)) {
+      if (!sale) throw new AppError("Sale not found for this customer", 404);
+      if (payAmount > parseFloat(sale.due_amount) + 0.005) {
         throw new AppError(
           `Amount exceeds invoice due of ₹${sale.due_amount}`,
           400,
@@ -164,7 +171,7 @@ exports.create = async (body, user_id, store_id) => {
         customer_id,
         sale_id: sale_id || null,
         user_id,
-        amount,
+        amount: payAmount,
         payment_method,
         reference_number: reference_number || null,
         notes: notes || null,
@@ -173,17 +180,26 @@ exports.create = async (body, user_id, store_id) => {
       { transaction: t },
     );
 
-    // Update sale due amount if sale_id provided
-    if (sale_id) {
-      const sale = await Sale.findByPk(sale_id, { transaction: t });
-      const new_paid = parseFloat(sale.paid_amount) + parseFloat(amount);
-      const new_due = parseFloat(sale.total_amount) - new_paid;
-      const new_ps = new_due <= 0 ? "paid" : "partial";
+    if (sale) {
+      // Same row the sale's own payment list and reversals read
+      await SalePayment.create(
+        {
+          sale_id: sale.id,
+          payment_method,
+          amount: payAmount,
+          reference_number: reference_number || null,
+          notes: `Customer payment #${payment.id}${notes ? ` — ${notes}` : ""}`,
+          payment_date: new Date(),
+        },
+        { transaction: t },
+      );
+      const new_paid = Math.round((parseFloat(sale.paid_amount) + payAmount) * 100) / 100;
+      const new_due = Math.round((parseFloat(sale.total_amount) - new_paid) * 100) / 100;
       await sale.update(
         {
           paid_amount: new_paid,
           due_amount: new_due < 0 ? 0 : new_due,
-          payment_status: new_ps,
+          payment_status: new_due <= 0 ? "paid" : "partial",
         },
         { transaction: t },
       );
@@ -191,7 +207,7 @@ exports.create = async (body, user_id, store_id) => {
 
     // Reduce customer balance (Allows negative balance for Store Credit)
     await Customer.decrement("balance", {
-      by: parseFloat(amount),
+      by: payAmount,
       where: { id: customer_id },
       transaction: t,
     });
@@ -209,7 +225,7 @@ exports.create = async (body, user_id, store_id) => {
           transaction_type: "customer_payment",
           reference_type: "customer_payment",
           reference_id: payment.id,
-          debit: parseFloat(amount),
+          debit: payAmount,
           credit: 0,
           description: `Payment via ${payment_method}${sale_id ? " for Sale #" + sale_id : ""}`,
           transaction_date: new Date(),
@@ -223,7 +239,7 @@ exports.create = async (body, user_id, store_id) => {
           reference_type: "customer_payment",
           reference_id: payment.id,
           debit: 0,
-          credit: parseFloat(amount),
+          credit: payAmount,
           description: `Payment via ${payment_method}${sale_id ? " for Sale #" + sale_id : ""}`,
           transaction_date: new Date(),
           created_by: user_id,
@@ -236,8 +252,8 @@ exports.create = async (body, user_id, store_id) => {
       store_id, reference_type: "customer_payment", reference_id: payment.id,
       date: new Date(), description: `Customer Payment`,
       namedLines: [
-        { mappingKey: fLedger.paymentMethodToMappingKey(payment_method), debit: parseFloat(amount), credit: 0 },
-        { mappingKey: "default_debtor",                     debit: 0, credit: parseFloat(amount) },
+        { mappingKey: fLedger.paymentMethodToMappingKey(payment_method), debit: payAmount, credit: 0 },
+        { mappingKey: "default_debtor",                     debit: 0, credit: payAmount },
       ],
       user_id,
     }, t);
@@ -285,7 +301,7 @@ exports.getLedger = async (customer_id, store_id) => {
   const customer = await Customer.findOne({ where: { id: customer_id, store_id } });
   if (!customer) throw new AppError("Customer not found", 404);
 
-  const saleWhere = { customer_id, status: "completed" };
+  const saleWhere = { customer_id, status: { [Op.in]: [...PROFIT_STATUSES, "partial_return"] } };
   if (store_id != null) saleWhere.store_id = store_id;
   const sales = await Sale.findAll({
     where: saleWhere,
@@ -301,7 +317,7 @@ exports.getLedger = async (customer_id, store_id) => {
   });
 
   // 3. Fetch Returns (Credits - Decreases what they owe)
-  const returnWhere = { customer_id, status: "completed" };
+  const returnWhere = { customer_id, status: { [Op.in]: ["completed", "approved"] } };
   if (store_id != null) returnWhere.store_id = store_id;
   const returns = await Return.findAll({
     where: returnWhere,

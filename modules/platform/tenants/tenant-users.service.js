@@ -67,7 +67,7 @@ async function create(tenantId, data, req) {
     const stores = await Store.findAll({ where: { tenant_id: tenantId }, attributes: ["id"], order: [["id", "ASC"]] });
     storeIds = stores.map((s) => s.id);
   }
-  const user = await usersService.create(tenantId, { ...data, store_ids: storeIds });
+  const user = await usersService.create(tenantId, { ...data, store_ids: storeIds }, usersService.PLATFORM_ACTOR);
   await audit.record(req, {
     action: "tenant.user.create",
     tenantId: tenant.id,
@@ -83,7 +83,7 @@ async function update(tenantId, userId, data, req) {
   const tenant = await tenantOr404(tenantId);
   await assertFree(tenantId, data, userId);
   const before = shape(await usersService.get(tenantId, userId));
-  const user = await usersService.update(tenantId, userId, data);
+  const user = await usersService.update(tenantId, userId, data, usersService.PLATFORM_ACTOR);
   const changed = Object.keys(data).filter((k) => k !== "password");
   await audit.record(req, {
     action: "tenant.user.update",

@@ -5,7 +5,7 @@ const reportsService = require("./reports.service");
 const resolveStoreId = (req) =>
   req.storeId || (req.user && req.user.store_id) || null;
 
-const _q = (req) => ({ ...req.query, store_id: resolveStoreId(req) });
+const _q = (req) => ({ ...req.query, store_id: resolveStoreId(req), timezone: req.tenant?.timezone });
 
 const getSalesSummary = async (req, res, next) => {
   try {

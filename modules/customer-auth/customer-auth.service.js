@@ -9,6 +9,9 @@ const env = require("../../config/env");
 const { forgetCustomer } = require("../../middleware/customerAuth");
 
 const REFRESH_TOKEN_EXPIRY_DAYS = 30;
+const DUMMY_HASH = bcrypt.hashSync("no-such-account", env.bcrypt.saltRounds);
+// One answer for a taken email or phone: says neither which field matched nor more than needed
+const ACCOUNT_EXISTS = { status: 409, message: "An account with these details already exists. Please sign in or reset your password." };
 
 // ─── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -34,15 +37,11 @@ async function getDefaultStore(tenantId) {
 
 async function signup({ name, email, phone, password }, tenantId) {
   const existing = await Customer.findOne({ where: { email } });
-  if (existing) {
-    throw { status: 409, message: "An account with this email already exists" };
-  }
+  if (existing) throw ACCOUNT_EXISTS;
 
   if (phone) {
     const phoneExisting = await Customer.findOne({ where: { phone } });
-    if (phoneExisting) {
-      throw { status: 409, message: "An account with this phone number already exists" };
-    }
+    if (phoneExisting) throw ACCOUNT_EXISTS;
   }
 
   const storeId = await getDefaultStore(tenantId);
@@ -81,16 +80,10 @@ async function session(customer) {
 
 async function login(email, password) {
   const customer = await Customer.findOne({ where: { email, is_active: 1 } });
-  if (!customer) {
-    throw { status: 401, message: "Invalid email or password" };
-  }
-
-  if (!customer.password_hash) {
-    throw { status: 401, message: "This account does not have a password set. Please use another login method." };
-  }
-
-  const isMatch = await bcrypt.compare(password, customer.password_hash);
-  if (!isMatch) {
+  // Unknown emails and accounts without a password take as long and answer the same as
+  // a wrong password, so login can't be used to find out which emails have accounts.
+  const isMatch = await bcrypt.compare(password, customer?.password_hash || DUMMY_HASH);
+  if (!customer || !customer.password_hash || !isMatch) {
     throw { status: 401, message: "Invalid email or password" };
   }
 
@@ -198,7 +191,7 @@ async function refreshToken(rawToken) {
 
   const customer = await Customer.findOne({
     where: { id: record.customer_id, is_active: 1 },
-    attributes: ["id", "name", "email", "password_changed_at"],
+    attributes: ["id", "tenant_id", "name", "email", "password_changed_at"],
   });
   if (!customer) throw { status: 401, message: "Customer not found or inactive" };
 

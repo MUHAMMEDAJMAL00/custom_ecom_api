@@ -94,19 +94,21 @@ const getSummary = async (store_id, salary_month) => {
 const createRun = async (data, user_id, store_id) => {
   const { employee_id, salary_month, gross_salary, allowances = [], deductions = [], advance_deducted = 0, payment_method, payment_date, notes } = data;
 
-  const emp = await Employee.findOne({ where: { id: employee_id, store_id } });
-  if (!emp) throw new AppError("Employee not found", 404);
-
-  const existing = await PayrollRun.findOne({ where: { employee_id, salary_month, store_id } });
-  if (existing && existing.status === "Paid") throw new AppError(`Salary already processed for ${emp.name} in ${salary_month}`, 400);
-  if (existing) await existing.destroy(); // soft-delete cancelled/pending run so new Paid run can be created
-
   const totalAllow = allowances.reduce((s, a) => s + parseFloat(a.amount || 0), 0);
   const totalDeduct = deductions.reduce((s, d) => s + parseFloat(d.amount || 0), 0);
   const advDeduct   = parseFloat(advance_deducted || 0);
-  const netPayable  = parseFloat(gross_salary || 0) + totalAllow - totalDeduct - advDeduct;
+  const netPayable  = Math.round((parseFloat(gross_salary || 0) + totalAllow - totalDeduct - advDeduct) * 100) / 100;
+  if (!Number.isFinite(netPayable) || netPayable < 0) throw new AppError("Net payable cannot be negative", 400);
 
   return sequelize.transaction(async (t) => {
+    // Lock the employee row so two runs for the same month cannot both pass the duplicate check
+    const emp = await Employee.findOne({ where: { id: employee_id, store_id }, transaction: t, lock: t.LOCK.UPDATE });
+    if (!emp) throw new AppError("Employee not found", 404);
+
+    const existing = await PayrollRun.findOne({ where: { employee_id, salary_month, store_id }, transaction: t });
+    if (existing && existing.status === "Paid") throw new AppError(`Salary already processed for ${emp.name} in ${salary_month}`, 400);
+    if (existing) await existing.destroy({ transaction: t }); // cancelled/pending run is replaced by the Paid run
+
     const run = await PayrollRun.create({
       store_id, employee_id, salary_month,
       gross_salary:     parseFloat(gross_salary || 0),
@@ -178,7 +180,7 @@ const createBulkRun = async (items, user_id, store_id) => {
   return sequelize.transaction(async (t) => {
     const results = [];
     for (const item of items) {
-      const emp = await Employee.findOne({ where: { id: item.employee_id, store_id } });
+      const emp = await Employee.findOne({ where: { id: item.employee_id, store_id }, transaction: t, lock: t.LOCK.UPDATE });
       if (!emp) throw new AppError(`Employee #${item.employee_id} not found`, 404);
 
       const existing = await PayrollRun.findOne({ where: { employee_id: item.employee_id, salary_month: item.salary_month, store_id }, transaction: t });
@@ -186,7 +188,8 @@ const createBulkRun = async (items, user_id, store_id) => {
 
       const gross       = parseFloat(item.gross_salary || emp.monthly_salary || 0);
       const advDeduct   = parseFloat(item.advance_deducted || 0);
-      const netPayable  = gross - advDeduct;
+      const netPayable  = Math.round((gross - advDeduct) * 100) / 100;
+      if (!Number.isFinite(netPayable) || netPayable < 0) throw new AppError(`Net payable for ${emp.name} cannot be negative`, 400);
 
       const run = await PayrollRun.create({
         store_id,

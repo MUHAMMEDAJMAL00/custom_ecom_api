@@ -5,6 +5,7 @@ const {
   ProductReview, ReviewHelpfulVote, Product, Customer, Sale, SaleItem, sequelize,
 } = require("../../database/index");
 const AppError = require("../../utils/AppError");
+const { currentTenantId } = require("../../utils/tenantContext");
 
 // Orders in these states mean the customer has the product
 const RECEIVED_STATUSES = ["delivered", "completed", "partial_return", "returned"];
@@ -56,7 +57,8 @@ const refreshProductRating = async (productId, t) => {
   });
   await Product.update(
     { rating_avg: Math.round((parseFloat(row?.avg) || 0) * 100) / 100, rating_count: parseInt(row?.count, 10) || 0 },
-    { where: { id: productId }, transaction: t, hooks: false },
+    // hooks:false skips the tenant scope hook, so the tenant is filtered here
+    { where: { id: productId, tenant_id: currentTenantId() }, transaction: t, hooks: false },
   );
 };
 

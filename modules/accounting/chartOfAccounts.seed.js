@@ -42,6 +42,7 @@ const DEFAULT_ACCOUNTS = [
   ["Other Income",            "Income"           ],
   ["Opening Balance Equity",  "Capital Account"  ],
   ["GST Input Credit",        "Current Asset"    ],
+  ["Seller Payable",          "Current Liability"],
   ["Loyalty Points Payable",  "Current Liability"],
 ];
 
@@ -69,6 +70,7 @@ const DEFAULT_MAPPINGS = [
   ["depreciation",             "Depreciation"       ],
   ["default_debtor",           "Default Debtor"     ],
   ["default_creditor",         "Default Creditor"   ],
+  ["seller_payable",           "Seller Payable"     ],
   ["opening_balance_equity",   "Opening Balance Equity"],
 ];
 

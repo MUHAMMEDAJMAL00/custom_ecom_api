@@ -19,26 +19,142 @@ const {
   CashRegister,
   CashMovement,
   Return,
+  ReturnItem,
   TaxGroup,
   Seller,
+  SellerPayout,
+  SellerClawback,
   RazorpayOrder,
   Discount,
   DiscountTier,
   OfferProduct,
+  JournalEntry,
+  JournalEntryLine,
+  CustomerPayment,
   sequelize,
 } = require("../../database/index");
+const jeSvc = require("../journalEntries/journalEntries.service");
 const AppError = require("../../utils/AppError");
 const env = require("../../config/env");
 const auditLog = require("../auditLog/auditLog.service");
 const ledger  = require("../accountLedger/accountLedger.service");
 const fLedger = require("../shared/financialLedger.service");
-const { linePlatformProfit, salePlatformProfit } = require("../../utils/saleProfit");
+const { linePlatformProfit, saleNetFigures, saleFinancialsPosted } = require("../../utils/saleProfit");
 const { claimUsage, decrementUsage, validateDiscountCode } = require("../discounts/discount.service");
 const configService = require("../config/config.service");
 const orderNotifications = require("../order-notifications/order-notifications.service");
 const razorpay = require("../storefront/razorpay.service");
 const commission = require("../sellers/commission");
+const { pageParams } = require("../../utils/paginate");
 const { Op } = require("sequelize");
+
+const round2 = (n) => Math.round((parseFloat(n) || 0) * 100) / 100;
+
+// "credit" is a promise to pay later, not money received; it never counts as paid.
+const moneyPayments = (payments) =>
+  (payments || []).filter((p) => p.payment_method !== "credit" && parseFloat(p.amount || 0) > 0);
+
+// Money actually kept by the shop. A cash tender above the bill is change handed back,
+// not a payment, so the excess is removed (cash first) before anything is stored.
+const applyPayments = (payments, totalAmount) => {
+  const money = moneyPayments(payments).map((p) => ({ ...p, amount: round2(p.amount) }));
+  let excess = round2(money.reduce((s, p) => s + p.amount, 0) - round2(totalAmount));
+  const ordered = [
+    ...money.filter((p) => (p.payment_method || "").toLowerCase() === "cash"),
+    ...money.filter((p) => (p.payment_method || "").toLowerCase() !== "cash"),
+  ];
+  for (const p of ordered) {
+    if (excess <= 0) break;
+    const cut = Math.min(p.amount, excess);
+    p.amount = round2(p.amount - cut);
+    excess = round2(excess - cut);
+  }
+  const creditRows = (payments || []).filter((p) => p.payment_method === "credit" && parseFloat(p.amount || 0) > 0);
+  return [...money.filter((p) => p.amount > 0), ...creditRows];
+};
+
+// Debit lines for money actually received. Any amount over the sale total (change handed
+// back) is taken off the cash line first so the entry stays balanced.
+const paymentDebitLines = (payments, totalAmount) => {
+  const lines = moneyPayments(payments).map((p) => ({
+    mappingKey: fLedger.paymentMethodToMappingKey(p.payment_method),
+    method: (p.payment_method || "").toLowerCase(),
+    debit: round2(p.amount),
+    credit: 0,
+  }));
+  let excess = round2(lines.reduce((s, l) => s + l.debit, 0) - totalAmount);
+  const ordered = [...lines.filter((l) => l.method === "cash"), ...lines.filter((l) => l.method !== "cash")];
+  for (const l of ordered) {
+    if (excess <= 0) break;
+    const cut = Math.min(l.debit, excess);
+    l.debit = round2(l.debit - cut);
+    excess = round2(excess - cut);
+  }
+  return lines.filter((l) => l.debit > 0).map(({ method, ...l }) => l);
+};
+
+// Journal lines for a sale: revenue + tax, one debit per tender received, the unpaid
+// part on the debtor account, and cost of goods. Stock the shop owns leaves Stock In
+// Hand; a marketplace line instead creates a Seller Payable for the seller's share, so
+// the platform's profit on that line is only its commission (less tax).
+const saleJournalLines = ({
+  customer_id, total_amount, tax_amount, total_cost, own_cost, seller_earning, shipping_cost, payments,
+}) => {
+  const total = round2(total_amount);
+  const taxAmt = round2(tax_amount);
+  const sellerShare = round2(seller_earning);
+  const ownCost = round2(own_cost !== undefined ? own_cost : round2(total_cost) - sellerShare);
+  const lines = [];
+  const received = paymentDebitLines(payments, total);
+  const receivedTotal = round2(received.reduce((s, l) => s + l.debit, 0));
+
+  if (customer_id) {
+    lines.push({ mappingKey: "default_debtor", debit: total, credit: 0 });
+    for (const l of received) {
+      lines.push(l);
+      lines.push({ mappingKey: "default_debtor", debit: 0, credit: l.debit });
+    }
+  } else {
+    lines.push(...received);
+    const unpaid = round2(total - receivedTotal);
+    if (unpaid > 0) lines.push({ mappingKey: "default_debtor", debit: unpaid, credit: 0 });
+  }
+  lines.push({ mappingKey: "sales_products", debit: 0, credit: round2(total - taxAmt) });
+  if (taxAmt > 0) lines.push({ mappingKey: "sale_tax_payable", debit: 0, credit: taxAmt });
+
+  if (ownCost > 0) {
+    lines.push({ mappingKey: "cost_of_goods_sold", debit: ownCost, credit: 0 });
+    lines.push({ mappingKey: "stock_in_hand", debit: 0, credit: ownCost });
+  }
+  if (sellerShare > 0) {
+    lines.push({ mappingKey: "cost_of_goods_sold", debit: sellerShare, credit: 0 });
+    lines.push({ mappingKey: "seller_payable", debit: 0, credit: sellerShare });
+  }
+  const courierCost = round2(shipping_cost);
+  if (courierCost > 0) {
+    // Courier bill is a selling expense; it is owed until the courier is paid.
+    lines.push({ mappingKey: "general_expenses", debit: courierCost, credit: 0 });
+    lines.push({ mappingKey: "default_creditor", debit: 0, credit: courierCost });
+  }
+  return lines;
+};
+
+// All completed/approved returns for a set of sales, with their lines.
+const completedReturnsForSales = async (saleIds, t = null) => {
+  const map = new Map();
+  if (!saleIds.length) return map;
+  const rows = await Return.findAll({
+    where: { sale_id: { [Op.in]: saleIds }, status: { [Op.in]: ["completed", "approved"] } },
+    include: [{ model: ReturnItem, as: "items" }],
+    ...(t ? { transaction: t } : {}),
+  });
+  for (const row of rows) {
+    const list = map.get(row.sale_id) || [];
+    list.push(row);
+    map.set(row.sale_id, list);
+  }
+  return map;
+};
 
 // ─── Statuses of a live (not draft/cancelled) sale ─────────────────────────────
 const ACTIVE_STATUSES = ["completed", "confirmed", "processing", "shipped", "delivered"];
@@ -156,6 +272,7 @@ const getAllSales = async ({
   from,
   to,
 } = {}) => {
+  const paging = pageParams({ page, limit });
   // Same store scope for every source, so listed orders are ones this user can manage
   const where = store_id ? { store_id } : {};
   if (status) where.status = status;
@@ -190,22 +307,28 @@ const getAllSales = async ({
       { model: Customer, attributes: ["id", "name", "phone"], required: false },
       { model: User, attributes: ["id", "name"], required: false },
       { model: Store, attributes: ["id", "name", "code"], required: false },
-      { model: SaleItem, as: "items", attributes: ["id", "product_id", "product_name", "quantity", "unit_price", "total_price", "discount_amount", "tax_amount", "purchase_price", "seller_id", "commission_amount"], required: false },
+      { model: SaleItem, as: "items", attributes: ["id", "product_id", "product_name", "quantity", "unit_price", "total_price", "discount_amount", "tax_amount", "purchase_price", "seller_id", "commission_rate", "commission_amount", "seller_earning"], required: false },
       { model: TaxGroup, as: "TaxGroup", attributes: ["id", "name", "rate", "tax_type", "components"], required: false },
     ],
     order: [["created_at", "DESC"]],
-    limit: parseInt(limit),
-    offset: (parseInt(page) - 1) * parseInt(limit),
+    limit: paging.limit,
+    offset: paging.offset,
     distinct: true,
   });
+  const returnsBySale = await completedReturnsForSales(rows.map((s) => s.id));
   return {
     total: count,
-    page: parseInt(page),
-    limit: parseInt(limit),
-    total_pages: Math.ceil(count / limit),
+    page: paging.page,
+    limit: paging.limit,
+    total_pages: Math.ceil(count / paging.limit),
     data: rows.map((sale) => {
       const s = sale.toJSON ? sale.toJSON() : sale;
-      s.total_profit = salePlatformProfit(s);
+      const net = saleFinancialsPosted(s)
+        ? saleNetFigures(s, returnsBySale.get(s.id) || [])
+        : { profit: 0, netRevenue: parseFloat(s.total_amount || 0), returnFinal: 0 };
+      s.total_profit = net.profit;
+      s.net_amount = net.netRevenue;
+      s.return_amount = net.returnFinal;
       s.tax_breakdown = computeTaxBreakdown(parseFloat(s.tax_amount || 0), s.TaxGroup);
       return s;
     }),
@@ -245,7 +368,7 @@ const getSaleById = async (id, t = null, storeId = null) => {
     plain.items = plain.items.map((item) => {
       const cost = item.seller_id == null
         ? parseFloat(item.purchase_price || 0) * parseFloat(item.quantity || 0)
-        : 0;
+        : parseFloat(item.seller_earning || 0);
       return {
         ...item,
         cost: parseFloat(cost.toFixed(2)),
@@ -253,14 +376,25 @@ const getSaleById = async (id, t = null, storeId = null) => {
       };
     });
   }
-  plain.total_profit = salePlatformProfit(plain);
+  const returnsBySale = await completedReturnsForSales([plain.id], t);
+  const net = saleFinancialsPosted(plain)
+    ? saleNetFigures(plain, returnsBySale.get(plain.id) || [])
+    : { profit: 0, netRevenue: parseFloat(plain.total_amount || 0), returnFinal: 0 };
+  plain.total_profit = net.profit;
+  plain.net_amount = net.netRevenue;
+  plain.return_amount = net.returnFinal;
   plain.tax_breakdown = computeTaxBreakdown(parseFloat(plain.tax_amount || 0), plain.TaxGroup);
 
   return plain;
 };
 
 // ─── Create Sale ──────────────────────────────────────────────────────────────
-const createSale = async (data, user_id) => {
+// opts.trustedPrices: unit prices were resolved server-side (storefront checkout).
+// opts.canOverridePrice: the cashier may sell below/above the list price and backdate.
+const CREATE_STATUSES = ["completed", "pending", "confirmed"];
+
+const createSale = async (data, user_id, opts = {}) => {
+  const { trustedPrices = false, canOverridePrice = false } = opts;
   const {
     store_id,
     customer_id,
@@ -272,6 +406,7 @@ const createSale = async (data, user_id) => {
     promo_discount_amount,
     promo_code = null,
     shipping_charge,
+    shipping_cost = 0,
     notes,
     status,
     sale_date,
@@ -298,6 +433,39 @@ const createSale = async (data, user_id) => {
 
   if (invoice_tax_mode === "invoice" && !invoice_tax_group_id) {
     throw new AppError("Invoice Tax mode requires a Tax Group selection", 400);
+  }
+
+  // Returns, cancellations and deliveries happen through their own flows, never at creation
+  if (status && !CREATE_STATUSES.includes(status)) {
+    throw new AppError(`A new sale cannot start as ${status}`, 400);
+  }
+  if (discount_type === "percent" && parseFloat(discount_value || 0) > 100) {
+    throw new AppError("Discount cannot be more than 100%", 400);
+  }
+  for (const item of items) {
+    if (item.discount_type === "percent" && parseFloat(item.discount_value || 0) > 100) {
+      throw new AppError("Item discount cannot be more than 100%", 400);
+    }
+    if (!trustedPrices) {
+      // List price: variant price, else this branch's price, else the product price
+      const p = await Product.findByPk(item.product_id, { attributes: ["id", "selling_price"] });
+      if (!p) throw new AppError(`Product ID ${item.product_id} not found`, 404);
+      let listPrice = parseFloat(p.selling_price || 0);
+      const v = item.variant_id
+        ? await ProductVariant.findOne({ where: { id: item.variant_id, product_id: p.id }, attributes: ["selling_price"] })
+        : null;
+      if (v && v.selling_price != null) {
+        listPrice = parseFloat(v.selling_price);
+      } else {
+        const storePrice = await StoreProductPrice.findOne({ where: { store_id, product_id: p.id } });
+        if (storePrice) listPrice = parseFloat(storePrice.price);
+      }
+      const sent = parseFloat(item.unit_price);
+      if (!sent || (!canOverridePrice && Math.abs(sent - listPrice) > 0.005)) item.unit_price = listPrice;
+    }
+    if (item.discount_type === "flat" && parseFloat(item.discount_value || 0) > parseFloat(item.unit_price)) {
+      throw new AppError("Item discount cannot be more than the item price", 400);
+    }
   }
 
   // A promo is never trusted from the client: the code is re-validated here and the
@@ -349,7 +517,8 @@ const createSale = async (data, user_id) => {
     let subtotal = 0;
     let total_tax = 0;
     let total_item_disc = 0;
-    let total_cost = 0;
+    let own_cost = 0;
+    let seller_cost = 0;
     const saleItems = [];
     const pendingMovements = []; // collected here; created after Sale exists so reference_id is available
 
@@ -403,7 +572,11 @@ const createSale = async (data, user_id) => {
           lock: t.LOCK.UPDATE,
         });
 
-        /* No inventory record = not tracked for this store; skip stock check */
+        // No inventory record = not tracked for this store. Online buyers can't be sold
+        // stock that was never recorded, so for them it counts as zero.
+        if (!inventory && source === "online" && !allowNegativeStock) {
+          throw new AppError(`${product.name} is out of stock`, 400);
+        }
         if (inventory) {
           const available = parseFloat(inventory.quantity);
           const requested_qty = parseFloat(item.quantity);
@@ -496,10 +669,14 @@ const createSale = async (data, user_id) => {
         invoice_tax_mode,
       });
 
+      const line_cost = parseFloat((variant ? variant.purchase_price : product.purchase_price) || 0);
+      const commissionInfo = await sellerCommission(product.seller_id, total_price, t);
+      if (commissionInfo.seller_id) seller_cost += parseFloat(commissionInfo.seller_earning || 0);
+      else own_cost += line_cost * parseFloat(item.quantity);
+
       subtotal += base_price;
       total_tax += tax_amount;
       total_item_disc += discount_amount;
-      total_cost += parseFloat((variant ? variant.purchase_price : product.purchase_price) || 0) * parseFloat(item.quantity);
 
       saleItems.push({
         product_id: product.id,
@@ -514,10 +691,13 @@ const createSale = async (data, user_id) => {
         tax_rate: item.tax_rate ?? product.tax_rate,
         tax_amount,
         total_price,
-        purchase_price: parseFloat((variant ? variant.purchase_price : product.purchase_price) || 0),
-        ...(await sellerCommission(product.seller_id, total_price, t)),
+        purchase_price: line_cost,
+        ...commissionInfo,
       });
     }
+
+    const total_cost = round2(own_cost + seller_cost);
+    const seller_earning_total = round2(seller_cost);
 
     // Sale-level discount (manual cashier input)
     let sale_discount = 0;
@@ -527,10 +707,19 @@ const createSale = async (data, user_id) => {
       sale_discount = (subtotal * parseFloat(discount_value || 0)) / 100;
     }
 
+    if (sale_discount > subtotal + 0.005) {
+      throw new AppError("Discount cannot be more than the sale subtotal", 400);
+    }
+
     // Promo code discount (server-validated above)
-    const promo_discount = promo ? Math.min(promo.amount, subtotal) : 0;
+    const promo_discount = promo ? Math.min(promo.amount, Math.max(subtotal - sale_discount, 0)) : 0;
 
     const taxable_base = subtotal - sale_discount - promo_discount;
+
+    // Order-level discounts lower the taxable value, so product tax shrinks by the same share
+    if (invoice_tax_mode === "product" && subtotal > 0 && taxable_base < subtotal) {
+      total_tax = total_tax * (taxable_base / subtotal);
+    }
 
     let invoice_tax_percentage = null;
     let invoice_tax_amount = null;
@@ -563,12 +752,14 @@ const createSale = async (data, user_id) => {
     const round_off = Math.round(raw_total) - raw_total;
     const total_amount = raw_total + round_off;
 
-    // Payment totals
-    const paid_amount = payments.reduce(
-      (sum, p) => sum + parseFloat(p.amount),
-      0,
-    );
-    const due_amount = total_amount - paid_amount;
+    // Payment totals (a "credit" tender is an IOU, not money received)
+    const settledPayments = applyPayments(payments, total_amount);
+    const paid_amount = round2(moneyPayments(settledPayments).reduce((sum, p) => sum + parseFloat(p.amount), 0));
+    const due_amount = round2(total_amount - paid_amount);
+
+    if (!customer_id && due_amount > 0.005 && isActive) {
+      throw new AppError("A walk-in sale must be paid in full. Select a customer to sell on credit.", 400);
+    }
 
     let payment_status = "unpaid";
     if (paid_amount >= total_amount) payment_status = "paid";
@@ -600,6 +791,7 @@ const createSale = async (data, user_id) => {
 
     // Generate invoice number (inside transaction with lock — prevents duplicates)
     const invoice_number = await generateInvoiceNumber(t);
+    const effectiveSaleDate = canOverridePrice && sale_date ? sale_date : new Date();
 
     // Create sale
     const sale = await Sale.create(
@@ -608,7 +800,8 @@ const createSale = async (data, user_id) => {
         store_id,
         user_id,
         customer_id: customer_id || null,
-        sale_date: sale_date || new Date(),
+        // Only owners/admins may backdate a sale
+        sale_date: effectiveSaleDate,
         status: status || "completed",
         source,
         subtotal,
@@ -617,12 +810,16 @@ const createSale = async (data, user_id) => {
         discount_amount: sale_discount + promo_discount + total_item_disc,
         tax_amount: total_tax,
         shipping_charge: shipping,
+        shipping_cost: round2(shipping_cost),
         round_off,
         total_amount,
         total_cost,
         paid_amount,
         due_amount,
         payment_status,
+        // Pending COD/POS orders have no ledger yet; set when financials are posted.
+        financials_posted: isActive ? 1 : 0,
+        financials_posted_at: isActive ? effectiveSaleDate : null,
         notes: notes || null,
         invoice_tax_mode,
         invoice_tax_group_id,
@@ -681,9 +878,9 @@ const createSale = async (data, user_id) => {
       { transaction: t },
     );
 
-    // Create payments
+    // Create payments (change already removed from cash; credit rows stay as IOUs)
     await SalePayment.bulkCreate(
-      payments.map((p) => ({
+      settledPayments.map((p) => ({
         sale_id: sale.id,
         payment_method: p.payment_method,
         payment_source_name: p.payment_source_name || null,
@@ -699,7 +896,7 @@ const createSale = async (data, user_id) => {
     if (!isPendingOnline) {
 
       // ─── Update Cash Register for cash payments ───────────────────────────
-      const cashPayments = (payments || []).filter(
+      const cashPayments = (settledPayments || []).filter(
         (p) => (p.payment_method || "").toLowerCase() === "cash",
       );
       if (cashPayments.length > 0) {
@@ -746,7 +943,7 @@ const createSale = async (data, user_id) => {
 
       // ─── Loyalty Points: Burn + Earn ─────────────────────────────────────────
       if (customer_id && isActive) {
-        const loyaltyPayment = payments.find(
+        const loyaltyPayment = settledPayments.find(
           (p) => p.payment_method === "loyalty_points",
         );
 
@@ -759,8 +956,9 @@ const createSale = async (data, user_id) => {
           }
           const pointsToRedeem = Math.round(parseFloat(loyaltyPayment.amount) * redeemRate);
           const customer = await Customer.findByPk(customer_id, {
-            attributes: ["loyalty_points"],
+            attributes: ["id", "loyalty_points"],
             transaction: t,
+            lock: t.LOCK.UPDATE,
           });
           const available = parseInt(customer.loyalty_points) || 0;
           if (available < pointsToRedeem) {
@@ -830,7 +1028,7 @@ const createSale = async (data, user_id) => {
             customer_id,
             total_amount,
             paid_amount,
-            payments,
+            payments: settledPayments,
             invoice_number: sale.invoice_number,
             sale_date: sale.sale_date,
             created_by: user_id,
@@ -838,29 +1036,10 @@ const createSale = async (data, user_id) => {
           t,
         );
 
-        const jeLines  = [];
-        const taxAmt   = parseFloat(sale.tax_amount || 0);
-        const netSales = taxAmt > 0 ? total_amount - taxAmt : total_amount;
-
-        if (customer_id) {
-          jeLines.push({ mappingKey: "default_debtor", debit: total_amount, credit: 0 });
-          jeLines.push({ mappingKey: "sales_products", debit: 0, credit: netSales });
-          if (taxAmt > 0) jeLines.push({ mappingKey: "sale_tax_payable", debit: 0, credit: taxAmt });
-          for (const p of payments || []) {
-            const mappingKey = fLedger.paymentMethodToMappingKey(p.payment_method);
-            jeLines.push({ mappingKey,          debit: parseFloat(p.amount), credit: 0 });
-            jeLines.push({ mappingKey: "default_debtor", debit: 0, credit: parseFloat(p.amount) });
-          }
-        } else {
-          const mappingKey = fLedger.paymentMethodToMappingKey((payments[0] || {}).payment_method);
-          jeLines.push({ mappingKey,          debit: total_amount, credit: 0 });
-          jeLines.push({ mappingKey: "sales_products", debit: 0, credit: netSales });
-          if (taxAmt > 0) jeLines.push({ mappingKey: "sale_tax_payable", debit: 0, credit: taxAmt });
-        }
-        if (total_cost > 0) {
-          jeLines.push({ mappingKey: "cost_of_goods_sold", debit: total_cost, credit: 0 });
-          jeLines.push({ mappingKey: "stock_in_hand",      debit: 0,          credit: total_cost });
-        }
+        const jeLines = saleJournalLines({
+          customer_id, total_amount, tax_amount: sale.tax_amount, total_cost,
+          own_cost, seller_earning: seller_earning_total, shipping_cost, payments: settledPayments,
+        });
         await fLedger.postNamedJE({
           store_id, reference_type: "sale", reference_id: sale.id,
           date: sale.sale_date, description: `Sale ${sale.invoice_number}`,
@@ -870,7 +1049,15 @@ const createSale = async (data, user_id) => {
       }
     }
 
-    return { id: sale.id, invoice_number: sale.invoice_number, total_amount: sale.total_amount, status: sale.status, source: sale.source, items_count: saleItems.length };
+    return {
+      id: sale.id,
+      public_id: sale.public_id,
+      invoice_number: sale.invoice_number,
+      total_amount: sale.total_amount,
+      status: sale.status,
+      source: sale.source,
+      items_count: saleItems.length,
+    };
   });
 
   // ─── Audit Log ────────────────────────────────────────────────────────────
@@ -1002,7 +1189,7 @@ const executeFinancialActions = async (sale, user_id, store_id, t, markPaid = fa
       const rcfg = await configService.getConfig("loyalty_redeem_rate", store_id || null);
       if (rcfg && rcfg.parsed_value) { const r = parseFloat(rcfg.parsed_value); if (!isNaN(r) && r > 0) redeemRate = r; }
       const pointsToRedeem = Math.round(parseFloat(loyaltyPayment.amount) * redeemRate);
-      const customer = await Customer.findByPk(sale.customer_id, { attributes: ["loyalty_points"], transaction: t });
+      const customer = await Customer.findByPk(sale.customer_id, { attributes: ["id", "loyalty_points"], transaction: t, lock: t.LOCK.UPDATE });
       const available = parseInt(customer.loyalty_points) || 0;
       if (available < pointsToRedeem) throw new AppError(`Insufficient loyalty points. Available: ${available}, required: ${pointsToRedeem}`, 400);
       const balance_after = available - pointsToRedeem;
@@ -1028,9 +1215,37 @@ const executeFinancialActions = async (sale, user_id, store_id, t, markPaid = fa
     await Sale.update({ paid_amount: totalAmt, due_amount: 0, payment_status: "paid" }, { where: { id: sale.id }, transaction: t });
     // Record a cash payment for the full amount
     await SalePayment.create({ sale_id: sale.id, payment_method: "cash", amount: totalAmt, payment_date: new Date(), notes: "COD - paid on delivery" }, { transaction: t });
+
+    // COD cash lands in the till when it is collected, not when the order was placed.
+    const register = await CashRegister.findOne({
+      where: { store_id, status: "open" },
+      transaction: t,
+      lock: t.LOCK.UPDATE,
+    });
+    if (register) {
+      await register.update(
+        { expected_balance: round2(parseFloat(register.expected_balance) + totalAmt) },
+        { transaction: t },
+      );
+      await CashMovement.create({
+        cash_register_id: register.id,
+        store_id,
+        user_id,
+        movement_type: "cash_in",
+        amount: totalAmt,
+        reference_type: "sale_payment",
+        reference_id: sale.id,
+        notes: `COD collected for ${sale.invoice_number}`,
+      }, { transaction: t });
+    }
   }
 
   // Account ledger + journal entry
+  const postedAt = new Date();
+  await Sale.update(
+    { financials_posted: 1, financials_posted_at: postedAt },
+    { where: { id: sale.id }, transaction: t },
+  );
   const currentSale = markPaid
     ? {
         ...(sale.toJSON?.() || sale),
@@ -1047,36 +1262,28 @@ const executeFinancialActions = async (sale, user_id, store_id, t, markPaid = fa
     store_id, sale_id: sale.id, customer_id: sale.customer_id,
     total_amount: totalAmt, paid_amount: payAmt,
     payments: currentSale.payments || [],
-    invoice_number: sale.invoice_number, sale_date: sale.sale_date, created_by: user_id,
+    invoice_number: sale.invoice_number, sale_date: postedAt, created_by: user_id,
   }, t);
 
-  const totalCost = parseFloat(sale.total_cost || 0);
-  const taxAmt = parseFloat(sale.tax_amount || 0);
-  const netSales = taxAmt > 0 ? totalAmt - taxAmt : totalAmt;
-  const jeLines = [];
-
-  if (sale.customer_id) {
-    jeLines.push({ mappingKey: "default_debtor", debit: totalAmt, credit: 0 });
-    jeLines.push({ mappingKey: "sales_products", debit: 0, credit: netSales });
-    if (taxAmt > 0) jeLines.push({ mappingKey: "sale_tax_payable", debit: 0, credit: taxAmt });
-    if (payAmt > 0) {
-      const mappingKey = fLedger.paymentMethodToMappingKey(markPaid ? "cash" : (currentSale.payments?.[0]?.payment_method || "cash"));
-      jeLines.push({ mappingKey, debit: payAmt, credit: 0 });
-      jeLines.push({ mappingKey: "default_debtor", debit: 0, credit: payAmt });
-    }
-  } else {
-    const mappingKey = fLedger.paymentMethodToMappingKey(markPaid ? "cash" : (currentSale.payments?.[0]?.payment_method || "cash"));
-    jeLines.push({ mappingKey, debit: totalAmt, credit: 0 });
-    jeLines.push({ mappingKey: "sales_products", debit: 0, credit: netSales });
-    if (taxAmt > 0) jeLines.push({ mappingKey: "sale_tax_payable", debit: 0, credit: taxAmt });
-  }
-  if (totalCost > 0) {
-    jeLines.push({ mappingKey: "cost_of_goods_sold", debit: totalCost, credit: 0 });
-    jeLines.push({ mappingKey: "stock_in_hand", debit: 0, credit: totalCost });
-  }
+  const jeLines = saleJournalLines({
+    customer_id: sale.customer_id,
+    total_amount: totalAmt,
+    tax_amount: sale.tax_amount,
+    total_cost: sale.total_cost,
+    own_cost: round2((sale.items || []).reduce(
+      (sum, item) => (item.seller_id ? sum : sum + parseFloat(item.purchase_price || 0) * parseFloat(item.quantity || 0)),
+      0,
+    )),
+    seller_earning: round2((sale.items || []).reduce(
+      (sum, item) => (item.seller_id ? sum + parseFloat(item.seller_earning || 0) : sum),
+      0,
+    )),
+    shipping_cost: sale.shipping_cost,
+    payments: currentSale.payments || [],
+  });
   await fLedger.postNamedJE({
     store_id, reference_type: "sale", reference_id: sale.id,
-    date: sale.sale_date, description: `Sale ${sale.invoice_number}`,
+    date: postedAt, description: `Sale ${sale.invoice_number}`,
     namedLines: jeLines, user_id,
   }, t);
 };
@@ -1092,19 +1299,145 @@ const stockIsDeducted = async (sale_id, t) => {
 };
 
 // ─── Refund a prepaid online order through Razorpay ───────────────────────────
-// Returns the refund fields to store on the sale. Throws (rolling back the cancel) if
-// Razorpay refuses, so an order is never cancelled while the customer's money is kept.
-const refundOnlinePayment = async (sale, t) => {
+// The Razorpay call runs only after the cancellation has committed, so a refund is never
+// sent for an order that ends up still active. A refused refund is marked "failed" for
+// finance to retry by hand.
+const onlineRefundFor = async (sale, t) => {
   const paid = (sale.payments || []).find((p) => p.reference_number && parseFloat(p.amount) > 0);
   const rzpOrder = paid
     ? await RazorpayOrder.findOne({ where: { razorpay_payment_id: paid.reference_number }, transaction: t })
     : null;
-  if (!rzpOrder || rzpOrder.is_mock) {
-    // No Razorpay payment on record (older order or test payment): finance refunds by hand
-    return { payment_status: "refunded", refund_status: "manual", refund_reference: null };
+  if (!rzpOrder || rzpOrder.is_mock) return null;
+  return { payment_id: rzpOrder.razorpay_payment_id, paise: Math.round(parseFloat(sale.total_amount) * 100) };
+};
+
+const sendOnlineRefund = async (saleId, refund) => {
+  try {
+    const r = await razorpay.refundPayment(refund.payment_id, refund.paise);
+    await Sale.update({ refund_status: "refunded", refund_reference: r.id }, { where: { id: saleId } });
+  } catch (err) {
+    console.error(`[refund] sale ${saleId} payment ${refund.payment_id}: ${err.message}`);
+    await Sale.update({ refund_status: "failed" }, { where: { id: saleId } }).catch(() => {});
   }
-  const refund = await razorpay.refundPayment(rzpOrder.razorpay_payment_id, Math.round(parseFloat(sale.total_amount) * 100));
-  return { payment_status: "refunded", refund_status: "refunded", refund_reference: refund.id };
+};
+
+// ─── Cancellation: exact reversal of what the sale posted ─────────────────────
+const saleReversalRefs = async (sale, t) => {
+  const custPaymentIds = (await CustomerPayment.findAll({
+    where: { sale_id: sale.id, store_id: sale.store_id }, attributes: ["id"], transaction: t,
+  })).map((p) => p.id);
+  const refs = (saleTypes) => {
+    const or = [{ reference_type: { [Op.in]: saleTypes }, reference_id: sale.id }];
+    if (custPaymentIds.length) or.push({ reference_type: "customer_payment", reference_id: { [Op.in]: custPaymentIds } });
+    return { store_id: sale.store_id, [Op.or]: or };
+  };
+  return { journalWhere: refs(["sale", "sale_payment"]), ledgerWhere: refs(["sales", "sale_payment"]) };
+};
+
+// Mirror of every journal entry for the sale, its payments and customer payments against
+// it: revenue, tax, cost of goods, debtor and money received all come back to zero.
+const reverseSaleJournals = async (sale, user_id, journalWhere, t) => {
+  const entries = await JournalEntry.findAll({
+    where: journalWhere,
+    include: [{ model: JournalEntryLine, as: "lines" }],
+    transaction: t,
+  });
+  const net = new Map();
+  for (const e of entries) {
+    for (const l of e.lines || []) {
+      net.set(l.ledger_account_id, (net.get(l.ledger_account_id) || 0) + parseFloat(l.debit || 0) - parseFloat(l.credit || 0));
+    }
+  }
+  const lines = fLedger.balanceLines([...net].map(([ledger_account_id, amt]) => (
+    amt > 0 ? { ledger_account_id, debit: 0, credit: amt } : { ledger_account_id, debit: -amt, credit: 0 }
+  )));
+  if (lines.length < 2) return;
+  await jeSvc.postJournalEntry({
+    store_id: sale.store_id, date: new Date(),
+    description: `Sale ${sale.invoice_number} cancelled`,
+    reference_type: "sale_reversal", reference_id: sale.id,
+    is_manual: 0, created_by: user_id, lines,
+  }, t);
+};
+
+// Party ledger keeps its history: each row gets an opposite row instead of being deleted
+const reverseSaleLedger = async (sale, user_id, ledgerWhere, t) => {
+  const rows = await AccountLedger.findAll({ where: ledgerWhere, transaction: t });
+  await ledger.writeEntries(rows.map((r) => ({
+    store_id: sale.store_id,
+    party_type: r.party_type,
+    party_id: r.party_id,
+    transaction_type: "sale_reversal",
+    reference_type: "sale_reversal",
+    reference_id: sale.id,
+    debit: parseFloat(r.credit || 0),
+    credit: parseFloat(r.debit || 0),
+    description: `Cancelled: ${r.description || `sale ${sale.invoice_number}`}`.slice(0, 255),
+    transaction_date: new Date(),
+    created_by: user_id,
+  })), t);
+};
+
+// Cash taken into the till for this sale goes back out
+const reverseSaleCash = async (sale, user_id, t) => {
+  const cashIn = parseFloat(await CashMovement.sum("amount", {
+    where: {
+      store_id: sale.store_id, movement_type: "cash_in", reference_id: sale.id,
+      reference_type: { [Op.in]: ["sale", "sale_payment"] },
+    },
+    transaction: t,
+  }) || 0);
+  if (cashIn <= 0) return;
+  const register = await CashRegister.findOne({
+    where: { store_id: sale.store_id, status: "open" }, transaction: t, lock: t.LOCK.UPDATE,
+  });
+  if (!register) return;
+  await register.update({ expected_balance: round2(parseFloat(register.expected_balance) - cashIn) }, { transaction: t });
+  await CashMovement.create({
+    cash_register_id: register.id, store_id: sale.store_id, user_id,
+    movement_type: "cash_out", amount: cashIn,
+    reference_type: "sale_reversal", reference_id: sale.id,
+    notes: `Cancelled sale ${sale.invoice_number} — cash refunded`,
+  }, { transaction: t });
+};
+
+// Points earned are taken back and points redeemed are returned (never below zero)
+const reverseSaleLoyalty = async (sale, t) => {
+  if (!sale.customer_id) return;
+  const net = parseInt(await LoyaltyTransaction.sum("points", { where: { sale_id: sale.id }, transaction: t }) || 0, 10);
+  if (!net) return;
+  const customer = await Customer.findByPk(sale.customer_id, { attributes: ["id", "loyalty_points"], transaction: t, lock: t.LOCK.UPDATE });
+  if (!customer) return;
+  const current = parseInt(customer.loyalty_points, 10) || 0;
+  const change = Math.max(-net, -current);
+  if (!change) return;
+  await customer.update({ loyalty_points: current + change }, { transaction: t });
+  await LoyaltyTransaction.create({
+    customer_id: sale.customer_id, sale_id: sale.id, transaction_type: "reversal",
+    points: change, balance_after: current + change,
+    notes: `Sale ${sale.invoice_number} cancelled`,
+  }, { transaction: t });
+};
+
+// Batches a sale line was taken from, read from its stock movement ("Batches: A(2), B(3)")
+const batchesUsed = async (sale_id, item, t) => {
+  const moves = await StockMovement.findAll({
+    where: {
+      reference_type: "sale", reference_id: sale_id, movement_type: "sale",
+      product_id: item.product_id, variant_id: item.variant_id || null,
+    },
+    attributes: ["notes"],
+    transaction: t,
+  });
+  const used = [];
+  for (const m of moves) {
+    const part = String(m.notes || "").split(" | ")[0];
+    if (!part.startsWith("Batches: ")) continue;
+    for (const match of part.slice(9).matchAll(/(.+?)\(([\d.]+)\)(?:,\s*|$)/g)) {
+      used.push({ batch_number: match[1].trim(), quantity: parseFloat(match[2]) });
+    }
+  }
+  return used;
 };
 
 // ─── Update Sale Status ───────────────────────────────────────────────────────
@@ -1116,6 +1449,7 @@ const updateSaleStatus = async (id, status, user_id, store_id, cancel_notes = ""
 
   let old;
   let changed = false;
+  let pendingRefund = null;
   await sequelize.transaction(async (t) => {
     old = await Sale.findOne({
       where,
@@ -1168,13 +1502,41 @@ const updateSaleStatus = async (id, status, user_id, store_id, cancel_notes = ""
     if (ACTIVE_STATUSES.includes(status) && !deducted) {
       await executeStockActions(old, user_id, sid, t);
     }
-    if (status === "delivered" && old.payment_status !== "paid") {
-      // COD collected on delivery: record the payment and the sale's financials once
-      await executeFinancialActions(old, user_id, sid, t, true);
+    const onlineUnpaid = old.source === "online" && old.payment_status !== "paid";
+    const codCollected = onlineUnpaid && (status === "delivered" || status === "completed");
+    if (!financialsPosted && ACTIVE_STATUSES.includes(status) && (!onlineUnpaid || codCollected)) {
+      // First time this sale becomes financially live. COD is cash-in-hand only when
+      // it is delivered/completed; every other active status posts with its actual due.
+      await executeFinancialActions(old, user_id, sid, t, codCollected);
     }
 
     // ── Cancellation ─────────────────────────────────────────────────────────────
     if (status !== "cancelled") return;
+
+    // If a seller line was already paid out, recover it from the seller's next payout.
+    // A pending payout simply drops the line when it is marked paid, so no clawback is
+    // needed there.
+    const sellerLines = (old.items || []).filter((item) => item.seller_id && item.payout_id && parseFloat(item.seller_earning || 0) > 0);
+    if (sellerLines.length) {
+      const payoutIds = [...new Set(sellerLines.map((item) => item.payout_id))];
+      const paidPayouts = await SellerPayout.findAll({
+        where: { id: { [Op.in]: payoutIds }, status: "paid" },
+        attributes: ["id"],
+        transaction: t,
+      });
+      const paidIds = new Set(paidPayouts.map((p) => p.id));
+      const clawbacks = sellerLines
+        .filter((item) => paidIds.has(item.payout_id))
+        .map((item) => ({
+          seller_id: item.seller_id,
+          sale_item_id: item.id,
+          return_id: null,
+          store_id: sid,
+          amount: Math.round(parseFloat(item.seller_earning || 0) * 100) / 100,
+          notes: `Cancelled sale ${old.invoice_number}`,
+        }));
+      if (clawbacks.length) await SellerClawback.bulkCreate(clawbacks, { transaction: t });
+    }
 
     if (deducted) {
       const pendingMovements = [];
@@ -1192,13 +1554,27 @@ const updateSaleStatus = async (id, status, user_id, store_id, cancel_notes = ""
         const qty_after = qty_before + qty_restore;
         await inventory.update({ quantity: qty_after }, { transaction: t });
 
-        const restoreBatch = await ProductBatch.findOne({
-          where: { product_id: item.product_id, variant_id: variantId, store_id: sid, is_active: 1 },
-          order: [["expiry_date", "DESC"], ["id", "DESC"]],
-          transaction: t, lock: t.LOCK.UPDATE,
-        });
-        if (restoreBatch) {
-          await restoreBatch.update({ current_quantity: parseFloat(restoreBatch.current_quantity) + qty_restore }, { transaction: t });
+        // Put stock back into the batches it came from; a backordered part never left a batch
+        const used = await batchesUsed(id, item, t);
+        if (used.length) {
+          for (const u of used) {
+            const batch = await ProductBatch.findOne({
+              where: { product_id: item.product_id, variant_id: variantId, store_id: sid, batch_number: u.batch_number },
+              order: [["id", "DESC"]],
+              transaction: t, lock: t.LOCK.UPDATE,
+            });
+            if (batch) await batch.update({ current_quantity: parseFloat(batch.current_quantity) + u.quantity }, { transaction: t });
+          }
+        } else {
+          // Older sales did not record their batches: newest batch, as before
+          const restoreBatch = await ProductBatch.findOne({
+            where: { product_id: item.product_id, variant_id: variantId, store_id: sid, is_active: 1 },
+            order: [["expiry_date", "DESC"], ["id", "DESC"]],
+            transaction: t, lock: t.LOCK.UPDATE,
+          });
+          if (restoreBatch) {
+            await restoreBatch.update({ current_quantity: parseFloat(restoreBatch.current_quantity) + qty_restore }, { transaction: t });
+          }
         }
 
         pendingMovements.push({
@@ -1219,36 +1595,25 @@ const updateSaleStatus = async (id, status, user_id, store_id, cancel_notes = ""
         await Customer.decrement("balance", { by: dueAmt, where: { id: old.customer_id }, transaction: t });
       }
 
-      await AccountLedger.destroy({ where: { store_id: sid, reference_type: "sales", reference_id: id }, transaction: t });
-
-      const totalAmt = parseFloat(old.total_amount);
-      const taxAmt = parseFloat(old.tax_amount || 0);
-      const netAmt = taxAmt > 0 ? totalAmt - taxAmt : totalAmt;
-      const jeLines = [];
-      if (old.customer_id) {
-        jeLines.push({ mappingKey: "sales_products", debit: netAmt, credit: 0 });
-        if (taxAmt > 0) jeLines.push({ mappingKey: "sale_tax_payable", debit: taxAmt, credit: 0 });
-        jeLines.push({ mappingKey: "default_debtor", debit: 0, credit: totalAmt });
-      } else {
-        const mappingKey = fLedger.paymentMethodToMappingKey((old.payments?.[0] || {}).payment_method);
-        jeLines.push({ mappingKey: "sales_products", debit: netAmt, credit: 0 });
-        if (taxAmt > 0) jeLines.push({ mappingKey: "sale_tax_payable", debit: taxAmt, credit: 0 });
-        jeLines.push({ mappingKey, debit: 0, credit: totalAmt });
-      }
-      await fLedger.postNamedJE({
-        store_id: sid, reference_type: "sale_reversal", reference_id: id,
-        date: new Date(), description: `Sale ${old.invoice_number} ${status}`,
-        namedLines: jeLines, user_id,
-      }, t);
+      const { journalWhere, ledgerWhere } = await saleReversalRefs(old, t);
+      await reverseSaleJournals(old, user_id, journalWhere, t);
+      await reverseSaleLedger(old, user_id, ledgerWhere, t);
+      await reverseSaleCash(old, user_id, t);
+      await reverseSaleLoyalty(old, t);
     }
 
-    // Last step, so a failed refund rolls the whole cancellation back
     if (old.source === "online" && old.payment_status === "paid") {
-      await Sale.update(await refundOnlinePayment(old, t), { where: { id }, transaction: t });
+      pendingRefund = await onlineRefundFor(old, t);
+      await Sale.update(
+        { payment_status: "refunded", refund_status: pendingRefund ? "pending" : "manual", refund_reference: null },
+        { where: { id }, transaction: t },
+      );
     }
   });
 
   if (!changed) return getSaleById(id);
+
+  if (pendingRefund) await sendOnlineRefund(id, pendingRefund);
 
   await auditLog.log({
     store_id: old.store_id, user_id, module: "sales", action: "update",
@@ -1270,7 +1635,8 @@ const addPaymentToSale = async (id, data, user_id, store_id = null) => {
 
   const where = { id };
   if (store_id != null) where.store_id = parseInt(store_id, 10);
-  const payAmount = parseFloat(amount);
+  const payAmount = round2(amount);
+  if (payment_method === "credit") throw new AppError("Credit is not a way to receive a payment", 400);
 
   const sale = await sequelize.transaction(async (t) => {
     const sale = await Sale.findOne({ where, lock: t.LOCK.UPDATE, transaction: t });
@@ -1343,7 +1709,8 @@ const addPaymentToSale = async (id, data, user_id, store_id = null) => {
                 ? "bank"
                 : "cash",
             transaction_type: "customer_payment",
-            reference_type: "customer_payment",
+            // sale id, not a customer_payments row id
+            reference_type: "sale_payment",
             reference_id: id,
             debit: payAmount,
             credit: 0,
@@ -1356,7 +1723,8 @@ const addPaymentToSale = async (id, data, user_id, store_id = null) => {
             party_type: "customer",
             party_id: sale.customer_id,
             transaction_type: "customer_payment",
-            reference_type: "customer_payment",
+            // sale id, not a customer_payments row id
+            reference_type: "sale_payment",
             reference_id: id,
             debit: 0,
             credit: payAmount,
@@ -1459,7 +1827,7 @@ const getSalesStats = async ({ store_id, from, to, status, source } = {}) => {
     raw: true,
   });
 
-  let total_orders = rows.length;
+  let total_orders = rows.filter((r) => r.status !== "cancelled" || status === "cancelled").length;
   let total_revenue = 0;
   let total_collected = 0;
   let total_due = 0;

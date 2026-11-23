@@ -19,16 +19,24 @@ const {
 } = require("../../database/index");
 const AppError = require("../../utils/AppError");
 const { parsePublicRef } = require("../../utils/publicId");
+const { currentTenantId } = require("../../utils/tenantContext");
 
 const BARCODE_PREFIX = "20";
 
 // Products sold by the shop itself (no seller) or by an approved, non-deleted seller.
-const APPROVED_SELLER_CLAUSE = {
+// Raw subqueries skip the tenant hooks, so the tenant filter is written in.
+const approvedSellerClause = () => ({
   [Op.or]: [
     { seller_id: null },
-    { seller_id: { [Op.in]: Product.sequelize.literal("(SELECT id FROM sellers WHERE status = 'approved' AND deleted_at IS NULL)") } },
+    {
+      seller_id: {
+        [Op.in]: Product.sequelize.literal(
+          `(SELECT id FROM sellers WHERE status = 'approved' AND deleted_at IS NULL AND tenant_id = ${Product.sequelize.escape(currentTenantId())})`,
+        ),
+      },
+    },
   ],
-};
+});
 
 // ─── Active discount filter (excludes expired) ───────────────────────────────
 const _ACTIVE_DISCOUNT_WHERE = {
@@ -47,7 +55,8 @@ const _ean13CheckDigit = (first12Digits) => {
   return String((10 - (sum % 10)) % 10);
 };
 
-const _hasBarcodeConflict = async (barcode, exclude = {}) => {
+const _hasBarcodeConflict = async (barcode, exclude = {}, transaction = null) => {
+  const opts = transaction ? { transaction } : {};
   const [product, productBarcode, variant] = await Promise.all([
     Product.findOne({
       where: {
@@ -55,6 +64,7 @@ const _hasBarcodeConflict = async (barcode, exclude = {}) => {
         ...(exclude.product_id ? { id: { [Op.ne]: exclude.product_id } } : {}),
       },
       attributes: ["id"],
+      ...opts,
     }),
     ProductBarcode.findOne({
       where: {
@@ -64,6 +74,7 @@ const _hasBarcodeConflict = async (barcode, exclude = {}) => {
           : {}),
       },
       attributes: ["id"],
+      ...opts,
     }),
     ProductVariant.findOne({
       where: {
@@ -71,20 +82,21 @@ const _hasBarcodeConflict = async (barcode, exclude = {}) => {
         ...(exclude.variant_id ? { id: { [Op.ne]: exclude.variant_id } } : {}),
       },
       attributes: ["id"],
+      ...opts,
     }),
   ]);
 
   return Boolean(product || productBarcode || variant);
 };
 //barcode generatingg
-const generateBarcode = async () => {
+const generateBarcode = async (transaction = null) => {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const body =
       String(Date.now()).slice(-8) +
       String(Math.floor(Math.random() * 100)).padStart(2, "0");
     const first12 = `${BARCODE_PREFIX}${body}`.slice(0, 12);
     const barcode = first12 + _ean13CheckDigit(first12);
-    if (!(await _hasBarcodeConflict(barcode))) return barcode;
+    if (!(await _hasBarcodeConflict(barcode, {}, transaction))) return barcode;
   }
 
   throw new AppError(
@@ -158,7 +170,7 @@ const getAllProducts = async ({
 } = {}) => {
   const where = {};
   // Storefront: hide products of sellers that are not (or no longer) approved
-  if (publicCatalog) where[Op.and] = [APPROVED_SELLER_CLAUSE];
+  if (publicCatalog) where[Op.and] = [approvedSellerClause()];
   if (Array.isArray(brand_ids) && brand_ids.length) {
     where.brand_id = { [Op.in]: brand_ids.map((id) => parseInt(id, 10)).filter(Boolean) };
   } else if (brand_id) {
@@ -350,10 +362,12 @@ const getProductById = async (id, storeId) => {
   return product;
 };
 
-const _applyTaxGroup = async (data) => {
+const _applyTaxGroup = async (data, transaction = null) => {
+  const opts = transaction ? { transaction } : {};
   if (data.tax_group_id) {
     const group = await TaxGroup.findByPk(data.tax_group_id, {
       attributes: ["id", "rate", "tax_type"],
+      ...opts,
     });
     if (!group) throw new AppError("Tax group not found", 404);
     data.tax_rate = group.rate;
@@ -400,14 +414,16 @@ const _ensureVariantBarcodeIsUnique = async (
     );
 };
 
-const _validateVariantAssociations = async (data) => {
+const _validateVariantAssociations = async (data, transaction = null) => {
+  const opts = transaction ? { transaction } : {};
   if (data.store_id) {
-    const store = await Store.findByPk(data.store_id, { attributes: ["id"] });
+    const store = await Store.findByPk(data.store_id, { attributes: ["id"], ...opts });
     if (!store) throw new AppError("Store not found", 404);
   }
   if (data.discount_id) {
     const discount = await Discount.findByPk(data.discount_id, {
       attributes: ["id"],
+      ...opts,
     });
     if (!discount) throw new AppError("Discount not found", 404);
   }
@@ -494,29 +510,30 @@ const deleteProductVariant = async (product_id, variant_id, storeId) => {
 };
 
 // brand_id is the source of truth; products.brand mirrors the name for older readers.
-const _applyBrand = async (data) => {
+const _applyBrand = async (data, transaction = null) => {
   if (data.brand_id === undefined) return;
   if (data.brand_id === null || data.brand_id === "") {
     data.brand_id = null;
     data.brand = null;
     return;
   }
-  const brand = await Brand.findByPk(data.brand_id, { attributes: ["id", "name"] });
+  const brand = await Brand.findByPk(data.brand_id, { attributes: ["id", "name"], ...(transaction ? { transaction } : {}) });
   if (!brand) throw new AppError("Brand not found", 404);
   data.brand = brand.name;
 };
 
 // Only approved sellers can own products.
-const _applySeller = async (data) => {
+const _applySeller = async (data, transaction = null) => {
   if (data.seller_id === undefined || data.seller_id === null) return;
-  const seller = await Seller.findByPk(data.seller_id, { attributes: ["id", "status"] });
+  const seller = await Seller.findByPk(data.seller_id, { attributes: ["id", "status"], ...(transaction ? { transaction } : {}) });
   if (!seller) throw new AppError("Seller not found", 404);
   if (seller.status !== "approved") throw new AppError("Seller is not approved", 400);
 };
 
-const createProduct = async (data) => {
-  await _applyBrand(data);
-  await _applySeller(data);
+const createProduct = async (data, { transaction: outerTransaction = null, skipReload = false } = {}) => {
+  const txnOpt = outerTransaction ? { transaction: outerTransaction } : {};
+  await _applyBrand(data, outerTransaction);
+  await _applySeller(data, outerTransaction);
   const variants = Array.isArray(data.variants) ? data.variants : [];
   delete data.variants;
   if (data.unit && !data.unit_id) {
@@ -525,31 +542,34 @@ const createProduct = async (data) => {
   delete data.unit;
 
   if (!_hasBarcode(data.barcode)) {
-    data.barcode = await generateBarcode();
+    data.barcode = await generateBarcode(outerTransaction);
   }
 
   if (data.sku) {
     const existingSku = await Product.findOne({
       where: { sku: data.sku, store_id: data.store_id },
       attributes: ["id"],
+      ...txnOpt,
     });
     if (existingSku) throw new AppError("SKU already exists", 409);
   }
   if (data.category_id) {
     const category = await Category.findByPk(data.category_id, {
       attributes: ["id"],
+      ...txnOpt,
     });
     if (!category) throw new AppError("Category not found", 404);
   }
   if (data.discount_id) {
     const discount = await Discount.findByPk(data.discount_id, {
       attributes: ["id"],
+      ...txnOpt,
     });
     if (!discount) throw new AppError("Discount not found", 404);
   }
-  await _applyTaxGroup(data);
+  await _applyTaxGroup(data, outerTransaction);
 
-  const productId = await Product.sequelize.transaction(async (transaction) => {
+  const run = async (transaction) => {
     const product = await Product.create(data, { transaction });
     if (variants.length) {
       const variantRows = variants.map((variant) => ({
@@ -560,18 +580,23 @@ const createProduct = async (data) => {
       }));
 
       for (const variant of variantRows) {
-        await _validateVariantAssociations(variant);
+        await _validateVariantAssociations(variant, transaction);
         if (!_hasBarcode(variant.barcode)) {
-          variant.barcode = await generateBarcode();
+          variant.barcode = await generateBarcode(transaction);
         }
       }
 
       await ProductVariant.bulkCreate(variantRows, { transaction });
     }
-    return product.id;
-  });
+    return product;
+  };
+
+  // An import passes its own transaction so all rows commit or roll back together.
+  const product = outerTransaction
+    ? await run(outerTransaction)
+    : await Product.sequelize.transaction(run);
   // Called after commit so READ COMMITTED sees the new row
-  return getProductById(productId);
+  return skipReload ? product : getProductById(product.id);
 };
 
 // storeId: the caller's store scope (null for super admins) — products of other
@@ -1377,6 +1402,13 @@ async function categoryWithDescendants(rootId) {
 const toPublicProduct = (product) => {
   const plain = product && product.toJSON ? product.toJSON() : { ...product };
   for (const f of INTERNAL_PRODUCT_FIELDS) delete plain[f];
+  // Internal shop id: not for the public, here or in included rows (category, brand...)
+  delete plain.tenant_id;
+  for (const value of Object.values(plain)) {
+    for (const row of Array.isArray(value) ? value : [value]) {
+      if (row && typeof row === "object") delete row.tenant_id;
+    }
+  }
   if (Array.isArray(plain.Variants)) {
     plain.Variants = plain.Variants.map(({ purchase_price, ...v }) => v);
   }

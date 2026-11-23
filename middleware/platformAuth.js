@@ -25,10 +25,17 @@ async function loadPlatformUser(id) {
     });
   }
 
-  const permissions = role
-    ? role.permissions.map((p) => `${p.module}:${p.action}`)
-    : row?.role === PLATFORM_ROLES.OWNER
-      ? ["*"]
+  // The Super Admin is either an account with the owner role and no role row, or an
+  // account linked to the built-in (system) owner role. A custom role can't count as
+  // owner even if it reuses the name: custom roles are never system roles.
+  const isOwner = role
+    ? role.name === PLATFORM_ROLES.OWNER && !!role.is_system
+    : row?.role === PLATFORM_ROLES.OWNER;
+
+  const permissions = isOwner
+    ? ["*"]
+    : role
+      ? role.permissions.map((p) => `${p.module}:${p.action}`)
       : ["dashboard:read", "tenants:read", "modules:read", "audit_log:read"];
 
   const value = row
@@ -39,6 +46,7 @@ async function loadPlatformUser(id) {
         role: role ? role.name : row.role,
         role_id: row.platform_role_id,
         role_label: role ? role.label : row.role,
+        is_owner: isOwner,
         active: row.status === "active",
         pv: passwordVersion(row),
         permissions,
@@ -85,7 +93,10 @@ async function authenticatePlatform(req, res, next) {
 /** Restricts a platform route to the given platform role(s). Kept for legacy routes. */
 function requirePlatformRole(...roles) {
   return (req, res, next) => {
-    if (!req.platformUser || !roles.includes(req.platformUser.role)) {
+    const user = req.platformUser;
+    // A custom role could be named like a built-in one; the owner check uses the real flag.
+    const ok = user && roles.includes(user.role) && (user.role !== PLATFORM_ROLES.OWNER || user.is_owner);
+    if (!ok) {
       return res.status(403).json({ success: false, message: "Access denied for your platform role." });
     }
     next();

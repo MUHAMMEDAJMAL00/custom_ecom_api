@@ -16,6 +16,10 @@ const {
 } = require("./customer-auth.controller");
 const { authenticateCustomer } = require("../../middleware/customerAuth");
 const rateLimit = require("express-rate-limit");
+const env = require("../../config/env");
+const { refreshCookie } = require("../../middleware/refreshCookie");
+
+router.use(refreshCookie("customer"));
 
 // Per-IP limits on the password-reset endpoints (per-account limits live in the service)
 const resetLimiter = rateLimit({
@@ -34,7 +38,7 @@ const loginLimiter = rateLimit({
   legacyHeaders: false,
   skipSuccessfulRequests: true,
   message: { success: false, message: "Too many login attempts. Please try again in 15 minutes." },
-  skip: () => process.env.NODE_ENV !== "production" && process.env.RATE_LIMIT_DEV !== "true",
+  skip: () => !env.isProd && process.env.RATE_LIMIT_DEV !== "true",
 });
 const signupLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
@@ -43,7 +47,7 @@ const signupLimiter = rateLimit({
   legacyHeaders: false,
   message: { success: false, message: "Too many sign-ups from this network. Please try again later." },
   // Local test runs create many accounts; limits apply in production (or with RATE_LIMIT_DEV=true)
-  skip: () => process.env.NODE_ENV !== "production" && process.env.RATE_LIMIT_DEV !== "true",
+  skip: () => !env.isProd && process.env.RATE_LIMIT_DEV !== "true",
 });
 const refreshLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 60, standardHeaders: true, legacyHeaders: false });
 

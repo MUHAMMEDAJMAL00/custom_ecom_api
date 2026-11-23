@@ -9,7 +9,7 @@ const cartItems = Joi.array()
     Joi.object({
       product_id: Joi.number().integer().required(),
       variant_id: Joi.number().integer().allow(null),
-      quantity: Joi.number().precision(3).min(0.001).max(1000).required(),
+      quantity: Joi.number().integer().min(1).max(1000).required(),
       unit_price: Joi.number().precision(2).min(0),
       tax_rate: Joi.number().precision(2).min(0).max(100),
       tax_included: Joi.number().valid(0, 1),
@@ -62,6 +62,13 @@ const cancelOrder = Joi.object({
   reason: Joi.string().trim().max(500).allow("", null),
 });
 
+const sameReturnLine = (a, b) => {
+  if (a.sale_item_id != null || b.sale_item_id != null) {
+    return a.sale_item_id != null && a.sale_item_id === b.sale_item_id;
+  }
+  return a.product_id === b.product_id && (a.variant_id ?? null) === (b.variant_id ?? null);
+};
+
 const createReturn = Joi.object({
   order_id: Joi.string().trim().max(64).required(), // order public_id
   items: Joi.array()
@@ -75,7 +82,9 @@ const createReturn = Joi.object({
       }).or("sale_item_id", "product_id"),
     )
     .min(1)
-    .required(),
+    .required()
+    // A customer may not send the same line twice to exceed the returnable quantity.
+    .unique(sameReturnLine),
   notes: Joi.string().allow("", null).max(1000),
 });
 

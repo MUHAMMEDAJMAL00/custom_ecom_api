@@ -4,12 +4,13 @@ const { Role, Permission } = require("../database/index");
 
 // Role permission cache, keyed by role id. Role ids are global, and a user's role is
 // always one of their own tenant's roles (checked when it is assigned).
+// Entries expire so a revoke reaches every Node worker, not only the one that cleared it.
+const PERMISSION_CACHE_MS = 60 * 1000;
 const permissionCache = new Map();
 
 async function getRolePermissions(tenantId, roleId) {
-  if (permissionCache.has(roleId)) {
-    return permissionCache.get(roleId);
-  }
+  const hit = permissionCache.get(roleId);
+  if (hit && hit.expires > Date.now()) return hit.value;
 
   const role = await Role.findOne({
     where: { id: roleId, tenant_id: tenantId },
@@ -28,7 +29,7 @@ async function getRolePermissions(tenantId, roleId) {
     ),
   );
 
-  permissionCache.set(roleId, permissions);
+  permissionCache.set(roleId, { value: permissions, expires: Date.now() + PERMISSION_CACHE_MS });
   return permissions;
 }
 
@@ -69,4 +70,18 @@ function authorize(module, action) {
   };
 }
 
-module.exports = { authorize, getRolePermissions, clearPermissionCache };
+/** Passes when the user has at least one of the given "module:action" permissions (shared lookups). */
+function authorizeAny(...keys) {
+  return async function (req, res, next) {
+    try {
+      if (req.isFullAccess) return next();
+      const permissions = await getRolePermissions(req.tenantId, req.user.role_id);
+      if (keys.some((key) => permissions.has(key))) return next();
+      return res.status(403).json({ success: false, message: "Access denied. You don't have permission to view this." });
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+module.exports = { authorize, authorizeAny, getRolePermissions, clearPermissionCache };

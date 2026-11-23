@@ -24,7 +24,7 @@ const errorHandler = (err, req, res, next) => {
     message = "Request body is not valid JSON";
   } else if (statusCode < 500) {
     // Intended client error from a plain error object: keep its message
-  } else if (process.env.NODE_ENV === "production") {
+  } else if (require("../config/env").isProd) {
     // Programming errors — hide details in production
     message = "Internal Server Error";
   }

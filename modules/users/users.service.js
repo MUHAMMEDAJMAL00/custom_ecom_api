@@ -2,12 +2,13 @@
 
 const bcrypt = require("bcrypt");
 const { Op } = require("sequelize");
-const { User, Role, Store, UserStoreAssign, sequelize } = require("../../database/index");
+const { User, Role, Store, UserStoreAssign, RefreshToken, sequelize } = require("../../database/index");
 const env = require("../../config/env");
 const { TENANT_ROLES } = require("../../config/constants");
 const AppError = require("../../utils/AppError");
 const { pageParams, pageResult } = require("../../utils/paginate");
 const { forgetAccount } = require("../../middleware/auth");
+const { isFullAccessRole } = require("../roles/role-defaults");
 
 // MySkin modules/users, tenant-scoped (screen 15). Role and branch ids sent by the
 // client are only accepted when they belong to the same tenant (else 404).
@@ -20,11 +21,34 @@ async function getUserOr404(tenantId, id, options = {}) {
   return user;
 }
 
-async function roleOr404(tenantId, roleId) {
+/** `actor` is the signed-in user: { id, role, isFullAccess }. */
+async function roleOr404(tenantId, roleId, actor) {
   const role = await Role.findOne({ where: { id: roleId, tenant_id: tenantId } });
   if (!role) throw new AppError("Role not found", 404);
-  if (role.name === TENANT_ROLES.OWNER) throw new AppError("The owner role is assigned by the platform only", 403);
+  if (role.name.toLowerCase() === TENANT_ROLES.OWNER) throw new AppError("The owner role is assigned by the platform only", 403);
+  if (isFullAccessRole(role.name) && !actor?.isFullAccess) {
+    throw new AppError("Only an owner or admin can give full-access roles", 403);
+  }
+  // Without full access, a role can only be given if it has no permission the giver lacks
+  if (actor && !actor.isFullAccess && actor.roleId) {
+    const { getRolePermissions } = require("../../middleware/rbac");
+    const [held, target] = await Promise.all([getRolePermissions(tenantId, actor.roleId), getRolePermissions(tenantId, role.id)]);
+    const extra = [...target].filter((key) => !held.has(key));
+    if (extra.length) throw new AppError(`This role has permissions you don't have: ${extra.join(", ")}`, 403, "permission_not_held");
+  }
   return role;
+}
+
+const isOwnerRole = (name) => (name || "").toLowerCase() === TENANT_ROLES.OWNER;
+
+/** Owner/admin accounts may only be changed by the owner, or by themselves. */
+function assertCanManage(user, actor) {
+  if (!isFullAccessRole(user.Role.name) || user.id === actor?.id) return;
+  if (!isOwnerRole(actor?.role)) throw new AppError("Only the shop owner can change an owner or admin account", 403);
+}
+
+async function revokeSessions(tenantId, userId, transaction) {
+  await RefreshToken.update({ used_at: new Date() }, { where: { tenant_id: tenantId, user_id: userId, used_at: null }, transaction });
 }
 
 async function storesOr404(tenantId, storeIds, transaction) {
@@ -71,8 +95,8 @@ async function get(tenantId, id) {
   });
 }
 
-async function create(tenantId, data) {
-  await roleOr404(tenantId, data.role_id);
+async function create(tenantId, data, actor) {
+  await roleOr404(tenantId, data.role_id, actor);
   return sequelize.transaction(async (transaction) => {
     const storeIds = await storesOr404(tenantId, data.store_ids || [], transaction);
     const user = await User.create({
@@ -91,13 +115,18 @@ async function create(tenantId, data) {
   }).then((user) => get(tenantId, user.id));
 }
 
-async function update(tenantId, id, data) {
+async function update(tenantId, id, data, actor) {
   const user = await getUserOr404(tenantId, id);
-  const isOwner = user.Role.name === TENANT_ROLES.OWNER;
+  const isOwner = isOwnerRole(user.Role.name);
   if (isOwner && (data.role_id !== undefined || data.is_active === 0)) {
     throw new AppError("The shop owner cannot be demoted or deactivated here", 403);
   }
-  if (data.role_id !== undefined) await roleOr404(tenantId, data.role_id);
+  assertCanManage(user, actor);
+  if (data.role_id !== undefined && data.role_id !== user.role_id) {
+    if (user.id === actor?.id) throw new AppError("You cannot change your own role", 403);
+    await roleOr404(tenantId, data.role_id, actor);
+  }
+  const revoke = !!data.password || data.is_active === 0;
 
   await sequelize.transaction(async (transaction) => {
     const changes = {};
@@ -112,17 +141,20 @@ async function update(tenantId, id, data) {
       changes.store_id = await assignStores(tenantId, user.id, storeIds, data.primary_store_id, transaction);
     }
     await user.update(changes, { transaction });
+    if (revoke) await revokeSessions(tenantId, user.id, transaction);
   });
   forgetAccount(tenantId, user.id);
   return get(tenantId, user.id);
 }
 
-async function remove(tenantId, id, actingUserId) {
+async function remove(tenantId, id, actor) {
   const user = await getUserOr404(tenantId, id);
-  if (user.Role.name === TENANT_ROLES.OWNER) throw new AppError("The shop owner cannot be deleted", 403);
-  if (user.id === actingUserId) throw new AppError("You cannot delete your own account", 400);
+  if (isOwnerRole(user.Role.name)) throw new AppError("The shop owner cannot be deleted", 403);
+  if (user.id === actor?.id) throw new AppError("You cannot delete your own account", 400);
+  assertCanManage(user, actor);
   await sequelize.transaction(async (transaction) => {
     await user.update({ is_active: 0 }, { transaction });
+    await revokeSessions(tenantId, user.id, transaction);
     await user.destroy({ transaction });
   });
   forgetAccount(tenantId, user.id);
@@ -130,12 +162,13 @@ async function remove(tenantId, id, actingUserId) {
 }
 
 // ─── MySkin: reset password, branch assignments ──────────────────────────────
-async function resetPassword(tenantId, id, newPassword) {
+async function resetPassword(tenantId, id, newPassword, actor) {
   const user = await getUserOr404(tenantId, id);
-  await user.update({
-    password_hash: await bcrypt.hash(newPassword, env.bcrypt.saltRounds),
-    password_changed_at: new Date(),
-    must_change_password: 1,
+  assertCanManage(user, actor);
+  const hash = await bcrypt.hash(newPassword, env.bcrypt.saltRounds);
+  await sequelize.transaction(async (transaction) => {
+    await user.update({ password_hash: hash, password_changed_at: new Date(), must_change_password: 1 }, { transaction });
+    await revokeSessions(tenantId, user.id, transaction);
   });
   forgetAccount(tenantId, user.id);
 }
@@ -149,8 +182,8 @@ async function getUserStores(tenantId, userId) {
   });
 }
 
-async function assignStore(tenantId, userId, storeId, isPrimary = false) {
-  await getUserOr404(tenantId, userId);
+async function assignStore(tenantId, userId, storeId, isPrimary = false, actor) {
+  assertCanManage(await getUserOr404(tenantId, userId), actor);
   await storesOr404(tenantId, [storeId]);
   const existing = await UserStoreAssign.findOne({ where: { tenant_id: tenantId, user_id: userId, store_id: storeId } });
   if (existing) throw new AppError("User is already assigned to this branch.", 409);
@@ -160,10 +193,15 @@ async function assignStore(tenantId, userId, storeId, isPrimary = false) {
   return getUserStores(tenantId, userId);
 }
 
-async function removeStore(tenantId, userId, storeId) {
-  await getUserOr404(tenantId, userId);
+async function removeStore(tenantId, userId, storeId, actor) {
+  assertCanManage(await getUserOr404(tenantId, userId), actor);
   await UserStoreAssign.destroy({ where: { tenant_id: tenantId, user_id: userId, store_id: storeId } });
   forgetAccount(tenantId, userId);
 }
 
-module.exports = { list, get, create, update, remove, resetPassword, getUserStores, assignStore, removeStore };
+/** Platform staff act with owner-level rights inside a tenant. */
+const PLATFORM_ACTOR = Object.freeze({ id: null, role: TENANT_ROLES.OWNER, isFullAccess: true });
+
+const actorOf = (req) => ({ id: req.user.id, role: req.user.role, roleId: req.user.role_id, isFullAccess: !!req.isFullAccess });
+
+module.exports = { list, get, create, update, remove, resetPassword, getUserStores, assignStore, removeStore, PLATFORM_ACTOR, actorOf };

@@ -14,7 +14,7 @@ router.get("/", authorize("cash_register", "read"), controller.getAll);
 router.get("/active", authorize("cash_register", "read"), controller.getActive);
 router.get("/daily", authorize("cash_register", "read"), controller.dailySummary);
 router.get("/suggested-opening", authorize("cash_register", "read"), controller.suggestedOpening);
-router.get("/shift-summary", controller.shiftSummary);
+router.get("/shift-summary", authorize("cash_register", "read"), controller.shiftSummary);
 router.get("/:id", authorize("cash_register", "read"), controller.getOne);
 router.post(
   "/open",

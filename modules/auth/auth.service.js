@@ -11,12 +11,15 @@ const { forgetAccount } = require("../../middleware/auth");
 const { getRolePermissions } = require("../../middleware/rbac");
 const { enabledModules, permissionPrefixes } = require("../platform/modules/entitlements.service");
 const { isFullAccessRole } = require("../roles/role-defaults");
+const { resolveLayout } = require("../../config/layouts");
 
 // MySkin modules/auth/auth.service.js, made tenant-aware: every lookup is inside the
 // resolved tenant, tokens carry tenant_id with audience tenant-staff, and the session
 // lists only permissions of enabled modules.
 
 const REFRESH_TOKEN_EXPIRY_DAYS = 30;
+// Compared when the account is missing, so response time does not reveal valid usernames
+const DUMMY_HASH = bcrypt.hashSync("no-such-account", env.bcrypt.saltRounds);
 const INVALID = { status: 401, message: "Invalid username or password" };
 
 // ─── Find User By Username Or Email (inside the tenant only) ─────────────────
@@ -83,7 +86,7 @@ async function profile(tenant, user) {
       permissions,
       stores,
     },
-    tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, logo_url: tenant.logo_url, currency: tenant.currency, layout_template: tenant.layout_template },
+    tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, logo_url: tenant.logo_url, currency: tenant.currency, layout_template: resolveLayout(tenant.layout_template) },
     modules: [...modules],
   };
 }
@@ -110,7 +113,10 @@ async function createSession(tenant, user, transaction) {
 // ─── Login ────────────────────────────────────────────────────────────────────
 async function login(tenant, username, password) {
   const user = await findUser(tenant.id, username);
-  if (!user) throw INVALID;
+  if (!user) {
+    await bcrypt.compare(password, DUMMY_HASH);
+    throw INVALID;
+  }
   if (!(await bcrypt.compare(password, user.password_hash))) throw INVALID;
   if (!user.is_active) throw { status: 403, message: "Your account has been deactivated. Contact admin." };
   await user.update({ last_login: new Date() });
@@ -126,6 +132,12 @@ async function me(tenant, userId) {
 /** Rotates the refresh token: the old one is used up, a new pair is returned. */
 async function refresh(tenant, rawToken) {
   if (!rawToken) throw { status: 401, message: "Refresh token required" };
+  // A used token presented again means it was stolen: end every session of that user
+  const spent = await RefreshToken.findOne({ where: { tenant_id: tenant.id, token_hash: hashToken(rawToken), used_at: { [Op.ne]: null } } });
+  if (spent) {
+    await RefreshToken.update({ used_at: new Date() }, { where: { tenant_id: tenant.id, user_id: spent.user_id, used_at: null } });
+    throw { status: 401, message: "Session expired. Please login again." };
+  }
   return sequelize.transaction(async (t) => {
     const row = await RefreshToken.findOne({
       where: { tenant_id: tenant.id, token_hash: hashToken(rawToken), used_at: null, expires_at: { [Op.gt]: new Date() } },

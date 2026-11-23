@@ -10,10 +10,24 @@
     "migrate": "sequelize-cli db:migrate",
     "migrate:undo": "sequelize-cli db:migrate:undo:all",
     "catalogue:sync": "node scripts/sync-catalogue.js",
+    "layouts:migrate-retired": "node scripts/migrate-retired-layouts.js",
     "seed:demo-electro": "node scripts/seed-demo-electro.js",
+    "seed:demo-fashion": "node scripts/seed-demo-fashion.js",
     "seed:demo-gallery": "node scripts/seed-demo-gallery.js",
+    "seed:demo-cosmetics": "node scripts/seed-demo-cosmetics.js",
+    "seed:demo-home-living": "node scripts/seed-demo-home-living.js",
+    "seed:demo-grocery": "node scripts/seed-demo-grocery.js",
+    "seed:demo-mega-sale": "node scripts/seed-demo-mega-sale.js",
+    "seed:demo-multi-banner": "node scripts/seed-demo-multi-banner.js",
+    "seed:demo-deal-corner": "node scripts/seed-demo-deal-corner.js",
+    "seed:demo-minimal": "node scripts/seed-demo-minimal.js",
+    "seed:demo-offer-countdown": "node scripts/seed-demo-offer-countdown.js",
+    "seed:demo-brand-showcase": "node scripts/seed-demo-brand-showcase.js",
+    "seed:demo-default": "node scripts/seed-demo-default.js",
+    "seed:cleanup-demo": "node scripts/cleanup-demo-shops.js",
     "create-platform-owner": "node scripts/create-platform-owner.js",
-    "test": "node --test --test-concurrency=1 tests/"
+    "test": "node --test --test-concurrency=1 tests/",
+    "seed:sample-products": "node scripts/seed-sample-products.js"
   },
   "engines": {
     "node": ">=20"
@@ -22,22 +36,28 @@
     "bcrypt": "^6.0.0",
     "cors": "^2.8.5",
     "dotenv": "^16.0.3",
+    "exceljs": "^4.4.0",
     "express": "^4.18.2",
     "express-rate-limit": "^8.5.2",
     "joi": "^18.1.2",
     "jsonwebtoken": "^9.0.0",
-    "multer": "^2.1.1",
+    "multer": "^2.5.0",
     "mysql2": "^3.6.0",
-    "nodemailer": "^6.10.1",
+    "nodemailer": "^10.6.0",
     "pdfkit": "^0.18.0",
     "razorpay": "^2.9.6",
     "sequelize": "^6.35.0",
     "sequelize-cli": "^6.6.5",
-    "sharp": "^0.34.5",
-    "xlsx": "^0.18.5"
+    "sharp": "^0.35.5"
   },
   "devDependencies": {
     "nodemon": "^3.0.1",
     "sqlite3": "^5.1.7"
+  },
+  "overrides": {
+    "dottie": "^2.0.7",
+    "uuid": "^11.1.1",
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.9"
   }
 }

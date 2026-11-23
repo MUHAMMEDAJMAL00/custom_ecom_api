@@ -1,5 +1,23 @@
 const Joi = require("joi");
 
+// New customer passwords: 8+ characters and not one of the most common passwords.
+// Login and "current password" accept any length, so older 6-character passwords
+// keep working until the customer changes them.
+const COMMON_PASSWORDS = new Set([
+  "12345678", "123456789", "1234567890", "password", "password1", "password123", "qwerty123",
+  "qwertyuiop", "11111111", "00000000", "abcd1234", "iloveyou", "admin123", "welcome1",
+  "sunshine", "princess", "football", "baseball", "letmein1", "1q2w3e4r", "asdfghjk", "zxcvbnm1",
+]);
+const newPassword = (label = "Password") =>
+  Joi.string().min(8).max(128).required()
+    .custom((value, helpers) => (COMMON_PASSWORDS.has(value.toLowerCase()) ? helpers.error("password.common") : value))
+    .messages({
+      "string.empty": `${label} is required`,
+      "string.min": `${label} must be at least 8 characters`,
+      "any.required": `${label} is required`,
+      "password.common": "This password is too common. Choose a harder one.",
+    });
+
 const signupSchema = Joi.object({
   name: Joi.string().min(2).max(150).required().messages({
     "string.empty": "Name is required",
@@ -18,11 +36,7 @@ const signupSchema = Joi.object({
     .messages({
       "string.pattern.base": "Please provide a valid phone number",
     }),
-  password: Joi.string().min(6).max(128).required().messages({
-    "string.empty": "Password is required",
-    "string.min": "Password must be at least 6 characters",
-    "any.required": "Password is required",
-  }),
+  password: newPassword(),
   confirm_password: Joi.string().valid(Joi.ref("password")).required().messages({
     "any.only": "Passwords do not match",
     "any.required": "Please confirm your password",
@@ -35,23 +49,18 @@ const loginSchema = Joi.object({
     "string.empty": "Email is required",
     "any.required": "Email is required",
   }),
-  password: Joi.string().min(6).required().messages({
+  password: Joi.string().max(128).required().messages({
     "string.empty": "Password is required",
-    "string.min": "Password must be at least 6 characters",
     "any.required": "Password is required",
   }),
 });
 
 const changePasswordSchema = Joi.object({
-  current_password: Joi.string().min(6).required().messages({
+  current_password: Joi.string().max(128).required().messages({
     "string.empty": "Current password is required",
     "any.required": "Current password is required",
   }),
-  new_password: Joi.string().min(6).max(128).required().messages({
-    "string.empty": "New password is required",
-    "string.min": "New password must be at least 6 characters",
-    "any.required": "New password is required",
-  }),
+  new_password: newPassword("New password"),
   confirm_password: Joi.string().valid(Joi.ref("new_password")).required().messages({
     "any.only": "Passwords do not match",
     "any.required": "Please confirm your new password",
@@ -94,10 +103,7 @@ const verifyResetCodeSchema = Joi.object({
 
 const resetPasswordSchema = Joi.object({
   reset_token: Joi.string().hex().length(64).required().messages({ "any.required": "Reset session missing. Please start again." }),
-  password: Joi.string().min(6).max(128).required().messages({
-    "string.min": "Password must be at least 6 characters",
-    "any.required": "Password is required",
-  }),
+  password: newPassword(),
   confirm_password: Joi.string().valid(Joi.ref("password")).required().messages({
     "any.only": "Passwords do not match",
     "any.required": "Please confirm your password",

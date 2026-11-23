@@ -16,6 +16,12 @@ const audit = require("./audit/platform-audit.service");
 
 router.use("/auth", require("./auth/platform-auth.routes"));
 
+// Public deployment facts the admin app shows (shop addresses are <slug>.<root_domain>).
+// The API owns this value, so the admin never shows a different domain than it creates.
+router.get("/config", (req, res) => {
+  res.json({ success: true, data: { root_domain: require("../../config/env").platform.rootDomain } });
+});
+
 router.use(authenticatePlatform);
 
 router.get("/dashboard", requirePlatformPermission("dashboard", "read"), asyncHandler(async (req, res) => {

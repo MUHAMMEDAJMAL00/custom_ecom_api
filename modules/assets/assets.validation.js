@@ -16,4 +16,14 @@ const postDepreciation = Joi.object({
   date: Joi.date().iso().allow(null),
 });
 
-module.exports = { createAsset, postDepreciation };
+const updateAsset = Joi.object({
+  name: Joi.string().max(150),
+  category: Joi.string().max(100).allow("", null),
+  purchase_date: Joi.date().iso().allow(null),
+  purchase_value: Joi.number().precision(2).min(0),
+  depreciation_rate: Joi.number().precision(2).min(0).max(100),
+  notes: Joi.string().allow("", null),
+  status: Joi.string().valid("Active", "Disposed"),
+}).min(1);
+
+module.exports = { createAsset, updateAsset, postDepreciation };

@@ -27,7 +27,7 @@ router.post("/", authorize("roles", "create"), validate(createRole), asyncHandle
 }));
 
 router.put("/:id", authorize("roles", "update"), validate(updateRole), asyncHandler(async (req, res) => {
-  const role = await service.update(req.tenantId, id(req), req.body);
+  const role = await service.update(req.tenantId, id(req), req.body, service.actorOf(req));
   await auditLog.record(req, { module: "roles", action: "update", referenceType: "role", referenceId: role.id, newValues: req.body });
   res.json({ success: true, message: "Role updated", data: role });
 }));
@@ -43,7 +43,7 @@ router.get("/:id/permissions", authorize("roles", "read"), asyncHandler(async (r
 }));
 
 router.put("/:id/permissions", authorize("roles", "update"), validate(setPermissions), asyncHandler(async (req, res) => {
-  const data = await service.setPermissions(req.tenantId, id(req), req.body.permission_ids);
+  const data = await service.setPermissions(req.tenantId, id(req), req.body.permission_ids, service.actorOf(req));
   await auditLog.record(req, { module: "roles", action: "set_permissions", referenceType: "role", referenceId: id(req), newValues: req.body });
   res.json({ success: true, message: "Permissions saved", data });
 }));

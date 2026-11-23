@@ -22,9 +22,13 @@ async function loadAccount(tenantId, id) {
   const key = `staff:${tenantId}:${id}`;
   const hit = cachedValue(key);
   if (hit) return hit.value;
-  const { User } = require("../database/index");
-  const row = await User.findOne({ where: { id, tenant_id: tenantId }, attributes: ["id", "is_active", "password_changed_at"] });
-  const account = row ? { is_active: !!row.is_active, pv: passwordVersion(row) } : null;
+  const { User, Role } = require("../database/index");
+  const row = await User.findOne({
+    where: { id, tenant_id: tenantId },
+    attributes: ["id", "is_active", "password_changed_at", "role_id"],
+    include: [{ model: Role, attributes: ["name"] }],
+  });
+  const account = row ? { is_active: !!row.is_active, pv: passwordVersion(row), role_id: row.role_id, role: row.Role?.name || null } : null;
   accountCache.set(key, { value: account, expires: Date.now() + ACCOUNT_CACHE_MS });
   return account;
 }
@@ -61,12 +65,13 @@ async function authenticate(req, res, next) {
     if (decoded.tenant_id !== req.tenantId) return deny(res, "Invalid token for this shop. Please login again.");
 
     const account = await loadAccount(req.tenantId, decoded.id);
-    if (!account || !account.is_active || (account.pv && decoded.pv !== account.pv)) {
+    if (!account || !account.is_active || !account.role || (account.pv && decoded.pv !== account.pv)) {
       return deny(res, "Session expired. Please login again.");
     }
 
-    req.user = decoded;
-    req.isFullAccess = isFullAccessRole(decoded.role);
+    // Role comes from the DB (cached 30s), so a demotion applies without waiting for token expiry
+    req.user = { ...decoded, role: account.role, role_id: account.role_id };
+    req.isFullAccess = isFullAccessRole(account.role);
 
     // Store-scoped users work in their token's branch. X-Store-ID may switch to another
     // branch only if the user is assigned to it (assignments are tenant-scoped).

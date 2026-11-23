@@ -33,7 +33,7 @@ const updateStatus = async (req, res, next) => {
   try {
     const { status } = req.body;
     if (!status) return res.status(400).json({ success: false, message: "status is required" });
-    const data = await vendorReturnService.updateStatus(req.params.id, status, req.user.id);
+    const data = await vendorReturnService.updateStatus(req.params.id, status, req.user.id, req.storeId);
     res.json({ success: true, data });
   } catch (err) {
     next(err);

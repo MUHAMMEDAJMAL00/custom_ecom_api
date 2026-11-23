@@ -5,6 +5,7 @@ const path = require("path");
 const bcrypt = require("bcrypt");
 const env = require("../../../config/env");
 const { TENANT_STATUS, TENANT_ROLES, RESERVED_SLUGS } = require("../../../config/constants");
+const { Op } = require("sequelize");
 const {
   sequelize,
   Tenant,
@@ -55,7 +56,10 @@ const INVITE_DAYS = 7;
 const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/;
 
 const subdomainHost = (subdomain) => `${subdomain}.${env.platform.rootDomain}`;
-const inviteUrl = (subdomain, token) => `https://${subdomainHost(subdomain)}/admin/accept-invite?token=${token}`;
+const inviteUrl = (subdomain, token) => (env.isDev
+  // Local admin app has no shop subdomains: keep the shop slug in the path.
+  ? `http://localhost:4200/t/${encodeURIComponent(subdomain)}/accept-invite?token=${token}`
+  : `https://${subdomainHost(subdomain)}/admin/accept-invite?token=${token}`);
 const loginUrl = (subdomain) => `https://${subdomainHost(subdomain)}/admin/login`;
 
 /** Tests can make one step fail to prove the rollback (never active outside NODE_ENV=test). */
@@ -70,8 +74,12 @@ async function slugProblem(slug) {
   if (!SLUG_PATTERN.test(slug)) return "Use 3–40 lowercase letters, numbers or hyphens, not starting or ending with a hyphen.";
   if (RESERVED_SLUGS.includes(slug)) return "This name is reserved.";
   const [tenant, domain] = await Promise.all([
-    Tenant.findOne({ where: { slug }, attributes: ["id"] }),
-    TenantDomain.findOne({ where: { domain: subdomainHost(slug) }, attributes: ["id"] }),
+    Tenant.findOne({ where: { slug, status: { [Op.ne]: TENANT_STATUS.DELETED } }, attributes: ["id"] }),
+    TenantDomain.findOne({
+      where: { domain: subdomainHost(slug) },
+      include: [{ model: Tenant, where: { status: { [Op.ne]: TENANT_STATUS.DELETED } }, required: true }],
+      attributes: ["id"],
+    }),
   ]);
   return tenant || domain ? "This name is already taken." : null;
 }
@@ -86,6 +94,15 @@ async function checkSlug(slug) {
 function ownerUsername(email) {
   const base = email.split("@")[0].toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 50);
   return base.length >= 3 ? base : `owner${base}`.slice(0, 50);
+}
+
+/** Turn an infrastructure error into something the platform admin can act on. */
+function provisioningErrorMessage(err) {
+  const code = err?.original?.code || err?.parent?.code;
+  if (code === "ER_RECORD_FILE_FULL" || code === "ENOSPC" || /table ['"].+['"] is full/i.test(err?.message || "")) {
+    return "The server disk is full. Free disk space on the server and retry setup.";
+  }
+  return err?.message || "Provisioning failed.";
 }
 
 /** Saves a run; `steps` is mutated in place, which Sequelize would not see as a change. */
@@ -308,10 +325,11 @@ async function runProvisioning(tenant, payload, { ownerPassword, req }) {
       };
     });
   } catch (err) {
-    mark(current, "failed", err.message);
+    const message = provisioningErrorMessage(err);
+    mark(current, "failed", message);
     await tenant.update({ status: TENANT_STATUS.PROVISIONING_FAILED });
-    await saveRun(run, { status: "failed", current_step: current, steps, error: err.message, finished_at: new Date() });
-    await audit.record(req, { action: "tenant.provision_failed", tenantId: tenant.id, entityType: "tenant", entityId: tenant.id, newValues: { step: current, error: err.message } });
+    await saveRun(run, { status: "failed", current_step: current, steps, error: message, finished_at: new Date() });
+    await audit.record(req, { action: "tenant.provision_failed", tenantId: tenant.id, entityType: "tenant", entityId: tenant.id, newValues: { step: current, error: message } });
     forgetTenant(tenant.id);
     return { tenant: await Tenant.findByPk(tenant.id), run: await run.reload(), invite: null };
   }

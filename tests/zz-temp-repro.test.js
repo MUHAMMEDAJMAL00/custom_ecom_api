@@ -36,17 +36,20 @@ test("refresh returns a token that works", async () => {
   });
   assert.equal(signup.status, 201, JSON.stringify(signup.body));
 
+  // The refresh token comes back only as an HttpOnly cookie, and the browser sends it back
+  const cookie = (signup.cookies.find((c) => c.startsWith("cu_rt_")) || "").split(";")[0];
+  assert.ok(cookie, "signup must set the refresh cookie");
   const refreshed = await api("POST", "/storefront/customer-auth/refresh", {
     tenant: "temp-shop",
-    body: { refresh_token: signup.body.data.refresh_token },
+    headers: { Cookie: cookie },
   });
   assert.equal(refreshed.status, 200, JSON.stringify(refreshed.body));
-  console.log("refreshed token payload (decoded) =", require("jsonwebtoken").decode(refreshed.body.data.token));
+  assert.equal(refreshed.body.data.refresh_token, undefined);
+  assert.ok(refreshed.cookies.some((c) => c.startsWith("cu_rt_")), "refresh must rotate the cookie");
 
   const me = await api("GET", "/storefront/customer-auth/me", {
     tenant: "temp-shop",
     token: refreshed.body.data.token,
   });
-  console.log("me with refreshed token =", me.status, me.body.message || me.body.data?.name);
   assert.equal(me.status, 200);
 });

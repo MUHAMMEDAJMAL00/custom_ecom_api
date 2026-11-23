@@ -20,6 +20,21 @@ function legalPages(shopName, email) {
   };
 }
 
+/**
+ * Every info page the storefront footers link to, with starter text. A shop's own saved
+ * page always wins; these only fill pages the shop has not written yet, so a footer link
+ * never ends on "page not found".
+ */
+function defaultPages(shopName, email, phone) {
+  const reach = [email && `email ${email}`, phone && `call ${phone}`].filter(Boolean).join(" or ");
+  return {
+    ...legalPages(shopName, email),
+    contact: { title: "Contact us", body: `Questions about an order or a product? ${reach ? `Please ${reach}.` : "Please get in touch."} We reply within one working day.` },
+    shipping: { title: "Shipping & delivery", body: `${shopName} ships across the country. Delivery times and charges are shown at checkout. Replace this text with your own shipping policy.` },
+    returns: { title: "Returns & refunds", body: `Changed your mind? Returns at ${shopName} are easy. Replace this text with your own returns policy.${email ? ` Contact us at ${email}.` : ""}` },
+  };
+}
+
 async function seedStarterContent(tenant) {
   await ensureTemplateSections(tenant.id, tenant.layout_template);
 
@@ -45,4 +60,4 @@ async function seedStarterContent(tenant) {
   if (!Object.keys(legal).length) await settingsService.putSetting(tenant.id, "legal", legalPages(tenant.name, tenant.email));
 }
 
-module.exports = { seedStarterContent };
+module.exports = { seedStarterContent, defaultPages };

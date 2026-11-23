@@ -29,6 +29,7 @@ module.exports = (sequelize) => {
       discount_amount: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0.0 },
       tax_amount: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0.0 },
       shipping_charge: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0.0 },
+      shipping_cost: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0.0 },
       round_off: { type: DataTypes.DECIMAL(5, 2), defaultValue: 0.0 },
       total_amount: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0.0 },
       total_cost: { type: DataTypes.DECIMAL(12, 2), defaultValue: 0.0 },
@@ -57,6 +58,10 @@ module.exports = (sequelize) => {
       shipping_country: { type: DataTypes.STRING(60), allowNull: true },
       refund_status: { type: DataTypes.STRING(20), allowNull: true },
       refund_reference: { type: DataTypes.STRING(100), allowNull: true },
+      // Set when the sale's ledger/journal/cash effects have been posted. Pending COD
+      // orders stay 0 until delivery, so reports never count money that is not real yet.
+      financials_posted: { type: DataTypes.TINYINT(1), allowNull: false, defaultValue: 0 },
+      financials_posted_at: { type: DataTypes.DATE, allowNull: true },
     },
     {
       tableName: "sales",

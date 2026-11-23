@@ -15,6 +15,8 @@ module.exports = (sequelize) => {
       line_count: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
       gross_sales: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
       commission_amount: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
+      // Returns recovered from this payout (goods returned after an earlier payout)
+      clawback_amount: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
       net_payable: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0 },
       status: { type: DataTypes.ENUM("pending", "paid", "cancelled"), allowNull: false, defaultValue: "pending" },
       payment_method: { type: DataTypes.STRING(30), allowNull: true },

@@ -25,7 +25,11 @@ const getOne = async (req, res, next) => {
 const create = async (req, res, next) => {
   try {
     const storeId = req.storeId || req.body.store_id;
-    const data = await salesService.createSale({ ...req.body, store_id: storeId }, req.user.id);
+    const data = await salesService.createSale(
+      { ...req.body, store_id: storeId },
+      req.user.id,
+      { canOverridePrice: !!req.isFullAccess },
+    );
     res.status(201).json({ success: true, data });
   } catch (err) {
     next(err);

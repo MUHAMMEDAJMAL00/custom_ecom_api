@@ -8,6 +8,10 @@ const {
   User,
   Purchase,
   PurchaseItem,
+  Return,
+  ReturnItem,
+  PurchaseReturn,
+  PurchaseReturnItem,
   sequelize,
 } = require("../../database/index");
 const AppError = require("../../utils/AppError");
@@ -55,11 +59,12 @@ const getSaleGST = async (sale_id, store_id = null) => {
   const items = sale.items.map((item) => {
     const taxable_amount =
       parseFloat(item.total_price) - parseFloat(item.tax_amount || 0);
-    const { cgst, sgst, igst } = calculateGST(
-      taxable_amount,
-      parseFloat(item.tax_rate),
-      is_interstate,
-    );
+    // Trust the tax actually stored on the line; recomputing from the rate drifts on
+    // discounts, inclusive prices and invoice-level tax.
+    const lineTax = parseFloat(item.tax_amount || 0);
+    const cgst = is_interstate ? 0 : lineTax / 2;
+    const sgst = is_interstate ? 0 : lineTax / 2;
+    const igst = is_interstate ? lineTax : 0;
 
     total_taxable += taxable_amount;
     total_cgst += cgst;
@@ -96,9 +101,10 @@ const getGSTR1 = async ({ store_id, month, year }) => {
   const to = new Date(year, month, 0, 23, 59, 59);
 
   const where = {
-    status: "completed",
+    financials_posted: 1,
+    status: { [Op.ne]: "cancelled" },
     store_id: parseInt(store_id, 10),
-    sale_date: { [Op.between]: [from, to] },
+    financials_posted_at: { [Op.between]: [from, to] },
   };
 
   const sales = await Sale.findAll({
@@ -125,15 +131,14 @@ const getGSTR1 = async ({ store_id, month, year }) => {
     sale.items.forEach((item) => {
       const taxable =
         parseFloat(item.total_price) - parseFloat(item.tax_amount || 0);
-      const { cgst, sgst, igst } = calculateGST(
-        taxable,
-        parseFloat(item.tax_rate),
-        false,
-      );
+      const lineTax = parseFloat(item.tax_amount || 0);
+      const saleCgst = lineTax / 2;
+      const saleSgst = lineTax / 2;
+      const saleIgst = 0;
       sale_taxable += taxable;
-      sale_cgst += cgst;
-      sale_sgst += sgst;
-      sale_igst += igst;
+      sale_cgst += saleCgst;
+      sale_sgst += saleSgst;
+      sale_igst += saleIgst;
     });
 
     total_taxable += sale_taxable;
@@ -172,16 +177,16 @@ const getGSTR1 = async ({ store_id, month, year }) => {
 // ─── Complete GST Summary (Sales + Purchases + Slabs) ───────────────────────
 const getGSTSummary = async ({ store_id, from_date, to_date }) => {
   if (!store_id) throw new AppError("store_id is required", 400);
-  const from = new Date(from_date);
-  const to = new Date(to_date);
-  to.setHours(23, 59, 59, 999);
+  const from = new Date(`${from_date}T00:00:00`);
+  const to = new Date(`${to_date}T23:59:59.999`);
   const sid = parseInt(store_id, 10);
 
   const sales = await Sale.findAll({
     where: {
-      status: "completed",
+      financials_posted: 1,
+      status: { [Op.ne]: "cancelled" },
       store_id: sid,
-      sale_date: { [Op.between]: [from, to] },
+      financials_posted_at: { [Op.between]: [from, to] },
     },
     include: [{ model: SaleItem, as: "items" }],
   });
@@ -221,7 +226,10 @@ const getGSTSummary = async ({ store_id, from_date, to_date }) => {
     sale.items.forEach(item => {
       const rate = Math.round(parseFloat(item.tax_rate || 0));
       const taxable = parseFloat(item.total_price) - parseFloat(item.tax_amount || 0);
-      const { cgst, sgst, igst } = calculateGST(taxable, rate, false); // Assume local for now
+      const lineTax = parseFloat(item.tax_amount || 0);
+      const cgst = lineTax / 2;
+      const sgst = lineTax / 2;
+      const igst = 0;
 
       summary.sales.taxable += taxable;
       summary.sales.cgst += cgst;
@@ -241,7 +249,10 @@ const getGSTSummary = async ({ store_id, from_date, to_date }) => {
     pur.items.forEach(item => {
       const rate = Math.round(parseFloat(item.tax_rate || 0));
       const taxable = parseFloat(item.total_cost) - parseFloat(item.tax_amount || 0);
-      const { cgst, sgst, igst } = calculateGST(taxable, rate, false);
+      const lineTax = parseFloat(item.tax_amount || 0);
+      const cgst = lineTax / 2;
+      const sgst = lineTax / 2;
+      const igst = 0;
 
       summary.purchases.taxable += taxable;
       summary.purchases.cgst += cgst;
@@ -256,19 +267,90 @@ const getGSTSummary = async ({ store_id, from_date, to_date }) => {
     });
   });
 
-  summary.sales.total = summary.sales.cgst + summary.sales.sgst + summary.sales.igst;
-  summary.purchases.total = summary.purchases.cgst + summary.purchases.sgst + summary.purchases.igst;
+  // Sales returns reduce output tax; purchase returns reduce input credit.
+  const [salesReturnItems, purchaseReturnRows] = await Promise.all([
+    ReturnItem.findAll({
+      attributes: ["quantity"],
+      include: [
+        {
+          model: Return,
+          required: true,
+          attributes: [],
+          where: {
+            store_id: sid,
+            status: { [Op.in]: ["completed", "approved"] },
+            created_at: { [Op.between]: [from, to] },
+          },
+        },
+        { model: SaleItem, required: true, attributes: ["quantity", "total_price", "tax_amount", "tax_rate"] },
+      ],
+    }),
+    PurchaseReturn.findAll({
+      where: {
+        store_id: sid,
+        status: { [Op.in]: ["approved", "completed"] },
+        return_date: { [Op.between]: [from, to] },
+      },
+      include: [{ model: PurchaseReturnItem, as: "items" }],
+    }),
+  ]);
+
+  let sales_return_tax = 0;
+  for (const ri of salesReturnItems) {
+    const si = ri.SaleItem;
+    if (!si) continue;
+    const soldQty = parseFloat(si.quantity || 0);
+    if (soldQty <= 0) continue;
+    const share = Math.min(parseFloat(ri.quantity || 0) / soldQty, 1);
+    const rate = Math.round(parseFloat(si.tax_rate || 0));
+    const taxBack = parseFloat(si.tax_amount || 0) * share;
+    const taxableBack = (parseFloat(si.total_price || 0) - parseFloat(si.tax_amount || 0)) * share;
+    sales_return_tax += taxBack;
+    summary.sales.taxable -= taxableBack;
+    summary.sales.cgst -= taxBack / 2;
+    summary.sales.sgst -= taxBack / 2;
+    if (!slabs[rate]) slabs[rate] = { taxable: 0, cgst: 0, sgst: 0, igst: 0 };
+    slabs[rate].taxable -= taxableBack;
+    slabs[rate].cgst -= taxBack / 2;
+    slabs[rate].sgst -= taxBack / 2;
+  }
+
+  let purchase_return_tax = 0;
+  for (const ret of purchaseReturnRows) {
+    for (const item of ret.items || []) {
+      const rate = Math.round(parseFloat(item.tax_rate || 0));
+      const taxBack = parseFloat(item.tax_amount || 0);
+      const taxableBack = parseFloat(item.total_amount || 0) - taxBack;
+      purchase_return_tax += taxBack;
+      summary.purchases.taxable -= taxableBack;
+      summary.purchases.cgst -= taxBack / 2;
+      summary.purchases.sgst -= taxBack / 2;
+      if (!purchase_slabs[rate]) purchase_slabs[rate] = { taxable: 0, cgst: 0, sgst: 0, igst: 0 };
+      purchase_slabs[rate].taxable -= taxableBack;
+      purchase_slabs[rate].cgst -= taxBack / 2;
+      purchase_slabs[rate].sgst -= taxBack / 2;
+    }
+  }
+
+  const round = (v) => Math.round(v * 100) / 100;
+  for (const key of Object.keys(summary.sales)) summary.sales[key] = round(summary.sales[key]);
+  for (const key of Object.keys(summary.purchases)) summary.purchases[key] = round(summary.purchases[key]);
+
+  summary.sales.total = round(summary.sales.cgst + summary.sales.sgst + summary.sales.igst);
+  summary.purchases.total = round(summary.purchases.cgst + summary.purchases.sgst + summary.purchases.igst);
 
   return {
     period: { from, to },
     summary,
     slabs,
     purchase_slabs,
+    sales_return_tax: round(sales_return_tax),
+    purchase_return_tax: round(purchase_return_tax),
     net_payable: {
-      cgst: summary.sales.cgst - summary.purchases.cgst,
-      sgst: summary.sales.sgst - summary.purchases.sgst,
-      igst: summary.sales.igst - summary.purchases.igst,
-      total: summary.sales.total - summary.purchases.total
+      cgst: round(summary.sales.cgst - summary.purchases.cgst),
+      sgst: round(summary.sales.sgst - summary.purchases.sgst),
+      igst: round(summary.sales.igst - summary.purchases.igst),
+      total: round(summary.sales.total - summary.purchases.total)
     }
   };
 };

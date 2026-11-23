@@ -157,18 +157,19 @@ exports.create = async (body, user_id, store_id) => {
     if (matchedPurchase) effectivePurchaseId = matchedPurchase.id;
   }
 
-  if (effectivePurchaseId) {
-    const purchase = await Purchase.findByPk(effectivePurchaseId);
-    if (!purchase) throw new AppError("Purchase not found", 404);
-    if (parseFloat(amount) > parseFloat(purchase.due_amount)) {
-      throw new AppError(
-        `Amount exceeds due amount of ₹${purchase.due_amount}`,
-        400,
-      );
-    }
-  }
-
   return await sequelize.transaction(async (t) => {
+    // Lock and check the invoice first: it must belong to this vendor and branch and be received
+    if (effectivePurchaseId) {
+      const target = await Purchase.findOne({
+        where: { id: effectivePurchaseId, vendor_id: vendor.id, store_id: vendor.store_id, status: "received" },
+        transaction: t, lock: t.LOCK.UPDATE,
+      });
+      if (!target) throw new AppError("Purchase not found for this vendor, or not received yet", 404);
+      if (parseFloat(amount) > parseFloat(target.due_amount) + 0.01) {
+        throw new AppError(`Amount exceeds due amount of ₹${target.due_amount}`, 400);
+      }
+    }
+
     // Create payment record
     const payment = await SupplierPayment.create(
       {
@@ -188,7 +189,7 @@ exports.create = async (body, user_id, store_id) => {
     // Update purchase due amount(s)
     if (effectivePurchaseId) {
       // Specific invoice payment — update that one purchase
-      const purchase = await Purchase.findByPk(effectivePurchaseId, { transaction: t });
+      const purchase = await Purchase.findOne({ where: { id: effectivePurchaseId, vendor_id: vendor.id }, transaction: t });
       const new_paid = parseFloat(purchase.paid_amount) + parseFloat(amount);
       const new_due = parseFloat(purchase.total_amount) - new_paid;
       const new_status = new_due <= 0 ? "paid" : "partial";
@@ -205,13 +206,15 @@ exports.create = async (body, user_id, store_id) => {
       // Direct payment — auto-allocate across due purchases (FIFO)
       const duePurchases = await Purchase.findAll({
         where: {
-          vendor_id,
-          store_id,
+          vendor_id: vendor.id,
+          store_id: vendor.store_id,
+          status: "received",
           due_amount: { [Op.gt]: 0 },
           payment_status: { [Op.in]: ["unpaid", "partial"] },
         },
         order: [["created_at", "ASC"]],
         transaction: t,
+        lock: t.LOCK.UPDATE,
       });
       const totalDue = duePurchases.reduce((sum, p) => sum + parseFloat(p.due_amount), 0);
       if (parseFloat(amount) > totalDue) {

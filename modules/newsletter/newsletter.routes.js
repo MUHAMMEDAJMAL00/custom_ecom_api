@@ -15,7 +15,10 @@ const auditLog = require("../auditLog/auditLog.service");
 router.get("/", authorize("customers", "read"), asyncHandler(async (req, res) => {
   const paging = pageParams(req.query);
   const where = {};
-  if (req.query.search) where.email = { [Op.like]: `%${req.query.search}%` };
+  if (req.query.search) {
+    const term = String(req.query.search).slice(0, 100).replace(/[\\%_]/g, (c) => `\\${c}`);
+    where.email = { [Op.like]: `%${term}%` };
+  }
   const result = await NewsletterSubscriber.findAndCountAll({ where, order: [["id", "DESC"]], limit: paging.limit, offset: paging.offset });
   res.json({ success: true, ...pageResult(result, paging) });
 }));

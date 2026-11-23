@@ -7,6 +7,9 @@ const controller = require("./platform-auth.controller");
 const schema = require("./platform-auth.validation");
 const validate = require("../../../middleware/validate");
 const { authenticatePlatform } = require("../../../middleware/platformAuth");
+const { refreshCookie } = require("../../../middleware/refreshCookie");
+
+router.use(refreshCookie("platform"));
 
 // Brute-force protection (same settings as MySkin's staff login)
 const loginLimiter = rateLimit({

@@ -10,6 +10,7 @@
 // Re-running is safe: for an existing "voltix" shop only missing home cards are added.
 
 require("dotenv").config();
+const { Op } = require("sequelize");
 const { PlatformUser, Tenant, HomeSectionItem, sequelize } = require("../database/index");
 const { ensureTemplateSections } = require("../modules/homeSections/homeSections.service");
 const { signToken, passwordVersion } = require("../utils/tokens");
@@ -18,7 +19,16 @@ const { DEFAULT_KEYS } = require("../modules/platform/modules/catalogue");
 
 const API = process.env.API_URL || `http://localhost:${process.env.PORT || 5100}/api/v1`;
 const SLUG = "voltix";
-const OWNER = { username: "voltix.owner@example.com", password: "Voltix@2026" };
+if (process.env.NODE_ENV === "production" && !process.argv.includes("--force-demo")) {
+  console.error("Refusing to seed a demo shop with NODE_ENV=production. Pass --force-demo to override.");
+  process.exit(1);
+}
+
+// Provisioning marks a password-mode owner with must_change_password, so this is a first-login password only
+const OWNER = {
+  username: "voltix.owner@example.com",
+  password: process.env.DEMO_OWNER_PASSWORD || `Demo-${require("crypto").randomBytes(9).toString("base64url")}`,
+};
 
 const img = (id, w = 800, h = 800) => `https://images.unsplash.com/${id}?w=${w}&h=${h}&q=80&auto=format&fit=crop`;
 
@@ -79,7 +89,7 @@ const BANNERS = [
 ];
 
 async function main() {
-  const owner = await PlatformUser.findOne({ order: [["id", "ASC"]] });
+  const owner = await PlatformUser.findOne({ where: { role: "platform_owner" }, order: [["id", "ASC"]] });
   if (!owner) throw new Error("No platform user found. Run scripts/create-platform-owner.js first.");
   const platformToken = signToken({ id: owner.id, role: owner.role, pv: passwordVersion(owner) }, AUDIENCES.PLATFORM, "1h");
 

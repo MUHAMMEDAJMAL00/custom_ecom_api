@@ -3,70 +3,63 @@
 /**
  * Balance Recalculation Utility
  *
- * Recalculates customer or vendor balance from the account_ledger table,
- * which is the single source of truth for all financial transactions.
+ * Rebuilds customers.balance / vendors.balance from the opening balance plus the
+ * account_ledger rows, using the same sign convention the services use when they
+ * keep the running balance: a positive balance is what the customer owes us, or
+ * what we owe the vendor.
  *
  * Usage:
  *   const { recalcCustomerBalance, recalcVendorBalance } = require("../utils/recalcBalance");
- *   await recalcCustomerBalance(customer_id, store_id);
+ *   await recalcCustomerBalance(customer_id, store_id);   // store_id only checks ownership
  *   await recalcVendorBalance(vendor_id, store_id);
  */
 
-const { AccountLedger, Customer, Vendor, sequelize } = require("../database/index");
-const { fn, col, literal } = require("sequelize");
+const { AccountLedger, Customer, Vendor } = require("../database/index");
+const { fn, col } = require("sequelize");
+const AppError = require("./AppError");
 
-/**
- * Recalculate a customer's balance from account_ledger and update customers.balance.
- * @param {number} customer_id
- * @param {number} store_id  — optional; if omitted, aggregates across all stores
- * @returns {number} recalculated balance
- */
-const recalcCustomerBalance = async (customer_id, store_id) => {
-  const where = { party_type: "customer", party_id: customer_id };
-  if (store_id) where.store_id = parseInt(store_id);
+const round2 = (n) => Math.round(n * 100) / 100;
 
+// The ledger rows of the party across every branch (the tenant scope hook keeps it inside the tenant)
+async function ledgerTotals(party_type, party_id) {
   const result = await AccountLedger.findOne({
-    where,
+    where: { party_type, party_id },
     attributes: [
-      [fn("COALESCE", fn("SUM", col("debit")),  0), "total_debit"],
+      [fn("COALESCE", fn("SUM", col("debit")), 0), "total_debit"],
       [fn("COALESCE", fn("SUM", col("credit")), 0), "total_credit"],
     ],
     raw: true,
   });
+  return {
+    debit: parseFloat(result?.total_debit || 0),
+    credit: parseFloat(result?.total_credit || 0),
+  };
+}
 
-  // Customer balance = credit - debit (credit means money owed TO customer)
-  const balance = parseFloat(result.total_credit || 0) - parseFloat(result.total_debit || 0);
-  const rounded = Math.round(balance * 100) / 100;
+/** Customer (asset): debit = owes us more, credit = owes us less. */
+const recalcCustomerBalance = async (customer_id, store_id) => {
+  const where = { id: customer_id, ...(store_id ? { store_id } : {}) };
+  const customer = await Customer.findOne({ where, attributes: ["id", "opening_balance"] });
+  if (!customer) throw new AppError("Customer not found", 404);
 
-  await Customer.update({ balance: rounded }, { where: { id: customer_id } });
-  return rounded;
+  const { debit, credit } = await ledgerTotals("customer", customer.id);
+  const balance = round2(parseFloat(customer.opening_balance || 0) + debit - credit);
+
+  await Customer.update({ balance }, { where: { id: customer.id } });
+  return balance;
 };
 
-/**
- * Recalculate a vendor's balance from account_ledger and update vendors.balance.
- * @param {number} vendor_id
- * @param {number} store_id  — optional
- * @returns {number} recalculated balance
- */
+/** Vendor (liability): credit = we owe more, debit = we owe less. */
 const recalcVendorBalance = async (vendor_id, store_id) => {
-  const where = { party_type: "supplier", party_id: vendor_id };
-  if (store_id) where.store_id = parseInt(store_id);
+  const where = { id: vendor_id, ...(store_id ? { store_id } : {}) };
+  const vendor = await Vendor.findOne({ where, attributes: ["id", "opening_balance"] });
+  if (!vendor) throw new AppError("Vendor not found", 404);
 
-  const result = await AccountLedger.findOne({
-    where,
-    attributes: [
-      [fn("COALESCE", fn("SUM", col("debit")),  0), "total_debit"],
-      [fn("COALESCE", fn("SUM", col("credit")), 0), "total_credit"],
-    ],
-    raw: true,
-  });
+  const { debit, credit } = await ledgerTotals("supplier", vendor.id);
+  const balance = round2(parseFloat(vendor.opening_balance || 0) + credit - debit);
 
-  // Vendor balance = debit - credit (debit means we owe the vendor)
-  const balance = parseFloat(result.total_debit || 0) - parseFloat(result.total_credit || 0);
-  const rounded = Math.round(balance * 100) / 100;
-
-  await Vendor.update({ balance: rounded }, { where: { id: vendor_id } });
-  return rounded;
+  await Vendor.update({ balance }, { where: { id: vendor.id } });
+  return balance;
 };
 
 module.exports = { recalcCustomerBalance, recalcVendorBalance };

@@ -9,6 +9,7 @@ const AppError = require("../../utils/AppError");
 const categories = require("../categories/categories.service");
 const banners = require("../banners/banners.service");
 const homeSections = require("../homeSections/homeSections.service");
+const { resolveLayout } = require("../../config/layouts");
 
 // Public storefront API (tenant resolved from the host): theme, categories, banners,
 // home sections (platform versions), plus MySkin's public catalogue reads — products,
@@ -21,14 +22,29 @@ const STOREFRONT_FEATURES = [
   "brands", "online_payments", "cash_on_delivery", "shipping", "order_tracking", "cms_pages", "navigation", "seo", "inventory",
 ];
 
+// Every public storefront call (catalogue, search, pages...) is limited per shop and IP,
+// so the catalogue can't be scraped or hammered cheaply. A normal shopper makes far
+// fewer calls. Off in development/test unless RATE_LIMIT_DEV=true, like the login limits.
+const env = require("../../config/env");
+router.use(require("express-rate-limit")({
+  windowMs: 60 * 1000,
+  max: parseInt(process.env.STOREFRONT_RATE_LIMIT, 10) || 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `sf:${req.tenantId}:${require("express-rate-limit").ipKeyGenerator(req.ip)}`,
+  skip: () => !env.isProd && process.env.RATE_LIMIT_DEV !== "true",
+  message: { success: false, message: "Too many requests. Please slow down and try again in a minute." },
+}));
+
 // ─── GET /api/v1/storefront/bootstrap ────────────────────────────────────────
 // One call at app start: tenant profile, theme, layout, enabled features, SEO.
 router.get("/bootstrap", asyncHandler(async (req, res) => {
   const t = req.tenant;
-  const [theme, seo, modules] = await Promise.all([
+  const [theme, seo, modules, content] = await Promise.all([
     settingsService.getSetting(t.id, "theme"),
     settingsService.getSetting(t.id, "seo"),
     enabledModules(t.id),
+    homeSections.getSiteContent(t.id, t.layout_template),
   ]);
   res.json({
     success: true,
@@ -44,11 +60,14 @@ router.get("/bootstrap", asyncHandler(async (req, res) => {
         email: t.email,
         phone: t.phone,
       },
-      layout_template: t.layout_template,
+      layout_template: resolveLayout(t.layout_template),
       theme,
       features: Object.fromEntries(STOREFRONT_FEATURES.map((key) => [key, modules.has(key)])),
       navigation: { header: [], footer: [] },
       seo: { title: seo.title || t.name, description: seo.description || "", keywords: seo.keywords || "" },
+      // Sections switched off in Website → Home Sections, and site-wide copy (bar, footer)
+      hidden_sections: content.hidden,
+      site: content.site,
     },
   });
 }));
@@ -61,7 +80,7 @@ router.get("/theme", asyncHandler(async (req, res) => {
 
 // ─── Categories (MySkin /storefront/categories, /categories/:slug) ───────────
 router.get("/categories", asyncHandler(async (req, res) => {
-  res.json({ success: true, data: await categories.getAllCategories(req.tenantId, { parent_id: req.query.parent_id }) });
+  res.json({ success: true, data: await categories.getPublicCategoryTree(req.tenantId, req.query.parent_id) });
 }));
 
 router.get("/categories/:slug", asyncHandler(async (req, res) => {
@@ -81,7 +100,11 @@ router.get("/home-sections", asyncHandler(async (req, res) => {
 // ─── GET /api/v1/storefront/pages/:slug — legal pages (screen 34) ────────────
 // From tenant_settings.legal until the cms_pages module is built.
 router.get("/pages/:slug", asyncHandler(async (req, res) => {
-  const page = (await settingsService.getSetting(req.tenantId, "legal"))[req.params.slug];
+  // The shop's own page wins; otherwise the starter text, so footer links always work
+  const { defaultPages } = require("../platform/provisioning/starter.service");
+  const t = req.tenant;
+  const own = (await settingsService.getSetting(req.tenantId, "legal"))[req.params.slug];
+  const page = own || defaultPages(t.name, t.email, t.phone)[req.params.slug];
   if (!page) throw new AppError("Page not found", 404);
   res.json({ success: true, data: { slug: req.params.slug, ...page } });
 }));
@@ -117,7 +140,16 @@ router.use("/addresses", require("../customer-address/address.routes"));
 // Customer checkout, orders and returns (screens 30-32). Prices are always
 // recalculated by checkout.service; the browser never sends a trusted amount.
 const { authenticateCustomer } = require("../../middleware/customerAuth");
-router.post("/checkout/quote", authenticateCustomer, validate(schema.checkoutQuote), catalog.getCheckoutQuote);
+// The quote validates coupon codes, so it is capped per customer to stop code guessing
+const quoteLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `${req.tenantId}:${req.customer?.id || rateLimit.ipKeyGenerator(req.ip)}`,
+  message: { success: false, message: "Too many attempts. Please try again in a few minutes." },
+});
+router.post("/checkout/quote", authenticateCustomer, quoteLimiter, validate(schema.checkoutQuote), catalog.getCheckoutQuote);
 router.post(
   "/payments/razorpay-order",
   authenticateCustomer,
@@ -125,7 +157,7 @@ router.post(
   validate(schema.razorpayOrder),
   catalog.createRazorpayOrder,
 );
-router.post("/orders", authenticateCustomer, validate(schema.placeOrder), catalog.placeOrder);
+router.post("/orders", authenticateCustomer, quoteLimiter, validate(schema.placeOrder), catalog.placeOrder);
 router.get("/orders", authenticateCustomer, catalog.getMyOrders);
 router.get("/orders/:id", authenticateCustomer, catalog.getMyOrderById);
 router.post("/orders/:id/cancel", authenticateCustomer, validate(schema.cancelOrder), catalog.cancelMyOrder);

@@ -4,6 +4,12 @@ const { Op } = require("sequelize");
 const { RecurringJE, RecurringJELine, LedgerAccount, Store, User, Notification, sequelize } = require("../../database/index");
 const AppError = require("../../utils/AppError");
 const jeSvc = require("../journalEntries/journalEntries.service");
+const { localDate } = require("../../utils/tenantDate");
+
+// Safety stop when catching up a long-neglected entry (e.g. 5 years of a daily JE)
+const MAX_CATCH_UP_RUNS = 60;
+
+const ymd = (d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10));
 
 // ─── Compute next run date based on frequency ──────────────────────────────────
 const computeNextRunDate = (current, frequency, day_of_month, day_of_week) => {
@@ -224,8 +230,8 @@ const getDueJEs = async (store_id) => {
 };
 
 // ─── Generate Due Journal Entries ─────────────────────────────────────────────
-const generateDueJEs = async (store_id) => {
-  const today = new Date().toISOString().slice(0, 10);
+const generateDueJEs = async (store_id, timezone) => {
+  const today = localDate(new Date(), timezone);
   const due = await RecurringJE.findAll({
     where: {
       is_active: 1,
@@ -254,39 +260,43 @@ const generateDueJEs = async (store_id) => {
         description: l.description || rje.name,
       }));
 
-      await sequelize.transaction(async (t) => {
+      // Post every missed period up to today (each dated on its own run date), in one transaction
+      const postedDates = await sequelize.transaction(async (t) => {
         const locked = await RecurringJE.findByPk(rje.id, {
           lock: t.LOCK.UPDATE,
           transaction: t,
         });
-        if (!locked || !locked.is_active) return;
-        if (String(locked.next_run_date) !== String(rje.next_run_date)) return;
+        // Another request already posted this run: count nothing
+        if (!locked || !locked.is_active) return [];
+        if (String(locked.next_run_date) !== String(rje.next_run_date)) return [];
 
-        await jeSvc.postJournalEntry({
-          store_id: rje.store_id,
-          date: today,
-          description: `${rje.name} — Recurring JE (${today})`,
-          reference_type: "recurring_je",
-          reference_id: rje.id,
-          lines: jeLines,
-          is_manual: 0,
-          created_by: rje.created_by,
-        }, t);
+        const dates = [];
+        let runDate = ymd(locked.next_run_date);
+        while (runDate <= today && (!locked.end_date || runDate <= ymd(locked.end_date)) && dates.length < MAX_CATCH_UP_RUNS) {
+          await jeSvc.postJournalEntry({
+            store_id: rje.store_id,
+            date: runDate,
+            description: `${rje.name} — Recurring JE (${runDate})`,
+            reference_type: "recurring_je",
+            reference_id: rje.id,
+            lines: jeLines,
+            is_manual: 0,
+            created_by: rje.created_by,
+          }, t);
+          dates.push(runDate);
+          runDate = ymd(computeNextRunDate(new Date(runDate), rje.frequency, rje.day_of_month, rje.day_of_week));
+        }
 
-        const newNextRun = computeNextRunDate(
-          new Date(rje.next_run_date),
-          rje.frequency,
-          rje.day_of_month,
-          rje.day_of_week,
-        );
-
-        await locked.update({
-          last_run_date: today,
-          next_run_date: newNextRun,
-        }, { transaction: t });
+        if (dates.length) {
+          await locked.update({
+            last_run_date: dates[dates.length - 1],
+            next_run_date: runDate,
+          }, { transaction: t });
+        }
+        return dates;
       });
 
-      generated.push({ id: rje.id, name: rje.name, date: today });
+      for (const date of postedDates) generated.push({ id: rje.id, name: rje.name, date });
     } catch (err) {
       console.error(`Failed to generate recurring JE #${rje.id} (${rje.name}):`, err.message);
       try {

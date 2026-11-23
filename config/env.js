@@ -2,7 +2,16 @@ const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, "../.env") });
 
 const isSqlite = process.env.DB_DIALECT === "sqlite";
-const isProd = process.env.NODE_ENV === "production";
+
+// Secure by default: only an explicit development/test NODE_ENV relaxes the production
+// safeguards (tenant header override, login rate-limit skips, HSTS, JWT secret check).
+const NODE_ENV = process.env.NODE_ENV;
+if (!NODE_ENV) {
+  console.error("FATAL: NODE_ENV is not set. Use production, development or test.");
+  process.exit(1);
+}
+const isRelaxed = NODE_ENV === "development" || NODE_ENV === "test";
+const isProd = !isRelaxed;
 
 const requiredVars = [
   "JWT_SECRET",
@@ -34,19 +43,19 @@ if (!/^[0-9a-fA-F]{64}$/.test(process.env.SECRETS_KEY)) {
 }
 
 module.exports = {
-  node_env: process.env.NODE_ENV || "development",
-  isDev: (process.env.NODE_ENV || "development") === "development",
+  node_env: NODE_ENV,
+  isDev: NODE_ENV === "development",
   isProd,
   port: parseInt(process.env.PORT, 10) || 5100,
 
   jwt: {
     secret: process.env.JWT_SECRET,
-    expiresIn: process.env.JWT_EXPIRES_IN || "8h",
+    expiresIn: process.env.JWT_EXPIRES_IN || "30m",
     issuer: "platform-api",
   },
 
   bcrypt: {
-    saltRounds: parseInt(process.env.BCRYPT_SALT_ROUNDS, 10) || 10,
+    saltRounds: parseInt(process.env.BCRYPT_SALT_ROUNDS, 10) || 12,
   },
 
   secretsKey: Buffer.from(process.env.SECRETS_KEY, "hex"),

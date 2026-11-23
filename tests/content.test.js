@@ -115,9 +115,51 @@ test("changing the layout template adds that template's sections", async () => {
   const theme = (await api("GET", "/settings/theme", { tenant: "plain", token: shops.plain.token })).body.data.theme;
   await api("PUT", "/settings/theme", { tenant: "plain", token: shops.plain.token, body: { theme, layout_template: "minimal" } });
   const sections = await api("GET", "/storefront/home-sections", { tenant: "plain" });
-  assert.deepEqual(Object.keys(sections.body.data).sort(), ["categories", "featured", "hero", "newsletter"]);
+  assert.deepEqual(
+    Object.keys(sections.body.data).sort(),
+    ["announcement", "brands", "categories", "deals", "featured", "footer", "hero", "most_loved", "new_arrivals", "newsletter", "perks"],
+  );
+
+  // Every page gets the bar/footer copy, and a section switched off is listed as hidden
+  let boot = (await api("GET", "/storefront/bootstrap", { tenant: "plain" })).body.data;
+  assert.equal(boot.site.announcement.cta_label, "Track order");
+  assert.ok(boot.site.footer);
+  assert.deepEqual(boot.hidden_sections.filter((k) => !["sale_banner", "promo_banners", "deal_countdown", "flash_sale", "category_showcase", "brand_showcase"].includes(k)), []);
+  const off = await api("PUT", "/home-sections/most_loved", { tenant: "plain", token: shops.plain.token, body: { is_active: 0 } });
+  assert.equal(off.status, 200, JSON.stringify(off.body));
+  boot = (await api("GET", "/storefront/bootstrap", { tenant: "plain" })).body.data;
+  assert.ok(boot.hidden_sections.includes("most_loved"));
+  await api("PUT", "/home-sections/most_loved", { tenant: "plain", token: shops.plain.token, body: { is_active: 1 } });
   // Classic sections are kept, just not shown
   assert.ok(await db.HomeSection.findOne({ where: { tenant_id: shops.plain.id, section_key: "deals" } }));
+
+  // A shared section key picks up the new layout's copy when it was not edited
+  const current = (await api("GET", "/settings/theme", { tenant: "plain", token: shops.plain.token })).body.data.theme;
+  await api("PUT", "/settings/theme", { tenant: "plain", token: shops.plain.token, body: { theme: current, layout_template: "fashion" } });
+  const fashion = await api("GET", "/storefront/home-sections", { tenant: "plain" });
+  assert.equal(fashion.body.data.deals.name, "New arrivals");
+  assert.equal(fashion.body.data.value.title, "Style of the Week");
+  assert.equal(fashion.body.data.brands.title, "Shop by Label");
+});
+
+test("retired layouts save as their replacement and add-on sections start switched off", async () => {
+  const theme = (await api("GET", "/settings/theme", { tenant: "plain", token: shops.plain.token })).body.data.theme;
+  const saved = await api("PUT", "/settings/theme", { tenant: "plain", token: shops.plain.token, body: { theme, layout_template: "offer-countdown" } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.data.layout_template, "default");
+
+  // Every layout gets the optional sections, hidden until the shop turns them on
+  assert.ok(await db.HomeSection.findOne({ where: { tenant_id: shops.plain.id, section_key: "flash_sale", is_active: 0 } }));
+  let sections = (await api("GET", "/storefront/home-sections", { tenant: "plain" })).body.data;
+  assert.equal(sections.flash_sale, undefined);
+
+  await db.HomeSection.update({ is_active: 1 }, { where: { tenant_id: shops.plain.id, section_key: "flash_sale" } });
+  sections = (await api("GET", "/storefront/home-sections", { tenant: "plain" })).body.data;
+  assert.equal(sections.flash_sale.title, "Flash Sale");
+
+  // Unknown layout keys are still rejected
+  const bad = await api("PUT", "/settings/theme", { tenant: "plain", token: shops.plain.token, body: { theme, layout_template: "no-such-layout" } });
+  assert.equal(bad.status, 400);
 });
 
 test("categories, banners and home sections are isolated per shop", async () => {
@@ -147,4 +189,15 @@ test("the shop's own SMTP settings can be tested", async () => {
   const res = await api("POST", "/settings/email/test", { tenant: "plain", token: shops.plain.token, body: { to: "me@example.com" } });
   assert.equal(res.status, 200);
   assert.ok(outbox.some((m) => m.to === "me@example.com" && m.tenantId === shops.plain.id));
+});
+
+test("every layout's default section text fits its database column", () => {
+  const { TEMPLATE_SECTIONS, ADDON_SECTIONS } = require("../modules/homeSections/templates");
+  const { HomeSection } = require("../database/index");
+  for (const s of [...Object.values(TEMPLATE_SECTIONS).flat(), ...ADDON_SECTIONS]) {
+    for (const [field, value] of Object.entries(s)) {
+      const max = HomeSection.rawAttributes[field]?.type?.options?.length;
+      if (typeof value === "string" && max) assert.ok(value.length <= max, `${s.section_key}.${field} is ${value.length} > ${max}`);
+    }
+  }
 });

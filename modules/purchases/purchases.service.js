@@ -153,6 +153,9 @@ const createPurchase = async (data, user_id) => {
       const item_subtotal =
         parseFloat(item.unit_cost) * parseFloat(item.quantity);
       const discount_amount = parseFloat(item.discount_amount || 0);
+      if (discount_amount > item_subtotal + 0.001) {
+        throw new AppError(`Discount on "${product.name}" is larger than the line amount`, 400);
+      }
       const taxable_amount = item_subtotal - discount_amount;
       const tax_amount =
         (taxable_amount * parseFloat(item.tax_rate || 0)) / 100;
@@ -388,11 +391,31 @@ const createPurchase = async (data, user_id) => {
 };
 
 // ─── Update Purchase Status ───────────────────────────────────────────────────
+// pending → received/cancelled, received → cancelled. Anything else would re-add or re-reverse stock.
+const PURCHASE_TRANSITIONS = { pending: ["received", "cancelled"], received: ["cancelled"], cancelled: [] };
+
 const updatePurchaseStatus = async (id, data, user_id, store_id) => {
-  const old = await getPurchaseById(id, null, store_id);
+  let old;
 
   await sequelize.transaction(async (t) => {
-    await Purchase.update(data, { where: { id, store_id }, transaction: t });
+    // Lock the purchase so two concurrent status changes cannot both run the stock/ledger branch
+    const locked = await Purchase.findOne({
+      where: { id, ...(store_id != null ? { store_id: parseInt(store_id, 10) } : {}) },
+      transaction: t, lock: t.LOCK.UPDATE,
+    });
+    if (!locked) throw new AppError("Purchase not found", 404);
+    old = locked;
+
+    const allowed = PURCHASE_TRANSITIONS[old.status] || [];
+    if (!allowed.includes(data.status)) {
+      throw new AppError(`Cannot change a ${old.status} purchase to ${data.status}`, 400);
+    }
+
+    const [updated] = await Purchase.update(
+      { status: data.status },
+      { where: { id, store_id: old.store_id, status: old.status }, transaction: t },
+    );
+    if (!updated) throw new AppError("Purchase was changed by someone else. Reload and try again.", 409);
 
     // ── Receive a purchase order — add stock + post accounting ────────────────
     if (data.status === "received" && old.status === "pending") {
@@ -504,11 +527,22 @@ const updatePurchaseStatus = async (id, data, user_id, store_id) => {
           }
         }
 
-        await ProductBatch.update({ is_active: 0 }, { where: { purchase_id: id }, transaction: t });
+        // Take back only what this purchase put into its batches; sold units stay sold
+        for (const item of items) {
+          const batch = await ProductBatch.findOne({
+            where: { purchase_id: id, product_id: item.product_id, variant_id: item.variant_id || null, store_id: old.store_id },
+            transaction: t, lock: t.LOCK.UPDATE,
+          });
+          if (!batch) continue;
+          const left = Math.max(0, parseFloat(batch.current_quantity) - parseFloat(item.quantity));
+          await batch.update({ current_quantity: left, is_active: left > 0 ? 1 : 0 }, { transaction: t });
+        }
 
-        const dueAmt = parseFloat(old.due_amount || 0);
-        if (dueAmt > 0 && old.vendor_id) {
-          await Vendor.decrement("balance", { by: dueAmt, where: { id: old.vendor_id }, transaction: t });
+        // The reversal JE debits the creditor for the full total, so the vendor balance drops
+        // by the full total too: any part already paid becomes money the vendor owes back.
+        const totalBack = parseFloat(old.total_amount || 0);
+        if (totalBack > 0 && old.vendor_id) {
+          await Vendor.decrement("balance", { by: totalBack, where: { id: old.vendor_id }, transaction: t });
         }
 
         await AccountLedger.destroy({ where: { reference_type: "purchase", reference_id: id }, transaction: t });
@@ -550,19 +584,28 @@ const addPaymentToPurchase = async (id, data, user_id, store_id) => {
   const { payment_method, amount, reference_number, notes, payment_date } =
     data;
 
-  const purchase = await Purchase.findOne({ where: { id, store_id } });
-  if (!purchase) throw new AppError("Purchase not found", 404);
-
   const payAmount = parseFloat(amount);
-  const currentDue = parseFloat(purchase.due_amount);
-  if (payAmount > currentDue + 0.01) {
-    throw new AppError(
-      `Payment ₹${payAmount} exceeds outstanding due ₹${currentDue}`,
-      400,
-    );
-  }
+  let purchase;
 
   const paymentResult = await sequelize.transaction(async (t) => {
+    // Locked so two payments at once cannot both pass the due check
+    purchase = await Purchase.findOne({
+      where: { id, ...(store_id != null ? { store_id } : {}) },
+      transaction: t, lock: t.LOCK.UPDATE,
+    });
+    if (!purchase) throw new AppError("Purchase not found", 404);
+    // The vendor balance is only raised when goods are received, so only received purchases can be paid
+    if (purchase.status !== "received") {
+      throw new AppError("Only received purchases can be paid", 400);
+    }
+    const currentDue = parseFloat(purchase.due_amount);
+    if (payAmount > currentDue + 0.01) {
+      throw new AppError(
+        `Payment ₹${payAmount} exceeds outstanding due ₹${currentDue}`,
+        400,
+      );
+    }
+
     await PurchasePayment.create(
       {
         purchase_id: id,

@@ -60,7 +60,17 @@ async function api(method, url, { body, token, tenant, headers = {} } = {}) {
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { status: res.status, body: await res.json().catch(() => ({})) };
+  return { status: res.status, body: await res.json().catch(() => ({})), cookies: res.headers.getSetCookie() };
 }
 
-module.exports = { start, stop, api, db, PLATFORM_OWNER };
+/** Value of a cookie set by a response (refresh tokens travel only in HttpOnly cookies). */
+function cookieValue(res, prefix) {
+  const line = (res.cookies || []).find((c) => c.startsWith(prefix));
+  return line ? decodeURIComponent(line.split(";")[0].split("=").slice(1).join("=")) : null;
+}
+
+function url(path) {
+  return baseUrl + path;
+}
+
+module.exports = { start, stop, api, url, db, cookieValue, PLATFORM_OWNER };

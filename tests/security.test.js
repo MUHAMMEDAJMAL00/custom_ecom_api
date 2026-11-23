@@ -5,7 +5,8 @@
 
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
-const { start, stop, api, db } = require("./helpers");
+const { start, stop, api, db, cookieValue } = require("./helpers");
+const { runWithTenant } = require("../utils/tenantContext");
 
 const platform = {};
 const shops = {};
@@ -38,9 +39,13 @@ async function signup(tenant, email) {
   assert.equal(res.status, 201, JSON.stringify(res.body));
   const row = await db.Customer.findByPk(res.body.data.customer.id, { raw: true });
   assert.equal(row.store_id, shops[tenant].storeId, "customer must be linked to its own shop's store");
+  assert.equal(res.body.data.refresh_token, undefined, "the refresh token must never be readable by page scripts");
+  const cookie = res.cookies.find((c) => c.startsWith("cu_rt_")) || "";
+  assert.match(cookie, /HttpOnly/i, "refresh cookie must be HttpOnly");
+  assert.match(cookie, /SameSite=Strict/i, "refresh cookie must be SameSite=Strict");
   return {
     token: res.body.data.token,
-    refresh_token: res.body.data.refresh_token,
+    refresh_token: cookieValue(res, "cu_rt_"),
     customer: res.body.data.customer,
   };
 }
@@ -69,6 +74,28 @@ before(async () => {
       selling_price: 100,
       is_active: 1,
     });
+    await db.ProductInventory.create({
+      tenant_id: tenantId,
+      product_id: products[slug].id,
+      store_id: store.id,
+      variant_id: null,
+      quantity: 50,
+      reserved_quantity: 0,
+    });
+    if (slug === "alpha-sec") {
+      await db.Discount.create({
+        tenant_id: tenantId,
+        store_id: store.id,
+        name: "VIP only",
+        code: "VIPONLY",
+        discount_type: "percent",
+        discount_value: 10,
+        discount_value_type: "percent",
+        apply_to: "all",
+        customer_group: "vip",
+        is_active: 1,
+      });
+    }
   }
 
   customers.a = await signup("alpha-sec", "customer-a@example.com");
@@ -389,4 +416,59 @@ test("the same customer email may exist in two shops but stays isolated", async 
     token: a.token,
   });
   assert.equal(alphaCart.body.data.length, 0);
+});
+
+test("group coupons respect the customer's group", async () => {
+  const request = {
+    tenant: "alpha-sec",
+    token: customers.a.token,
+    body: {
+      coupon_code: "VIPONLY",
+      items: [{ product_id: products["alpha-sec"].id, quantity: 1 }],
+    },
+  };
+
+  const normal = await api("POST", "/storefront/checkout/quote", request);
+  assert.equal(normal.status, 403, JSON.stringify(normal.body));
+
+  await db.Customer.update(
+    { customer_group: "vip" },
+    { where: { id: customers.a.customer.id } },
+  );
+  const vip = await api("POST", "/storefront/checkout/quote", request);
+  assert.equal(vip.status, 200, JSON.stringify(vip.body));
+  assert.ok(vip.body.data.discount > 0, "the VIP coupon must discount the cart");
+});
+
+test("bulk increments cannot touch another shop's rows", async () => {
+  const alphaId = customers.a.customer.id;
+  const betaId = customers.b.customer.id;
+  const pointsOf = async (id) => (await db.Customer.findByPk(id, { raw: true })).loyalty_points;
+  const beforeAlpha = await pointsOf(alphaId);
+  const beforeBeta = await pointsOf(betaId);
+
+  await runWithTenant(shops["alpha-sec"].id, () =>
+    db.Customer.increment("loyalty_points", { by: 7, where: { id: betaId } }),
+  );
+  assert.equal(await pointsOf(betaId), beforeBeta, "another shop's row must not change");
+
+  await runWithTenant(shops["alpha-sec"].id, () =>
+    db.Customer.increment("loyalty_points", { by: 7, where: { id: alphaId } }),
+  );
+  assert.equal(await pointsOf(alphaId), beforeAlpha + 7, "the shop's own row still increments");
+});
+
+test("aggregates stay inside the shop", async () => {
+  const alphaTenant = shops["alpha-sec"].id;
+  const alphaId = customers.a.customer.id;
+  const betaId = customers.b.customer.id;
+  const alphaPoints = await runWithTenant(alphaTenant, () =>
+    db.Customer.sum("loyalty_points", { where: { id: alphaId } }),
+  );
+  const betaPoints = await runWithTenant(alphaTenant, () =>
+    db.Customer.sum("loyalty_points", { where: { id: betaId } }),
+  );
+
+  assert.ok(Number(alphaPoints) >= 7, "the shop's own aggregate is returned");
+  assert.equal(betaPoints, null, "another shop's rows are not aggregated");
 });

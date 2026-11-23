@@ -10,6 +10,8 @@ const { calculateItem } = require("../sales/sales.service");
 const { isPubliclyVisible } = require("../products/products.service");
 const { validateDiscountCode } = require("../discounts/discount.service");
 const { bestAutoOffer } = require("../discounts/websiteOffers.service");
+const settingsService = require("../settings/settings.service");
+const { currentTenantId } = require("../../utils/tenantContext");
 const AppError = require("../../utils/AppError");
 
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -72,13 +74,14 @@ const priceLines = async (store_id, items) => {
 };
 
 /** Validates a coupon for this customer and cart; returns the redemption or throws. */
-const resolveCoupon = async ({ store_id, customer_id, code, lines }) => {
+const resolveCoupon = async ({ store_id, customer_id, customer_group, code, lines }) => {
   const cart_total = lines.reduce((s, l) => s + l.unit_price * l.quantity, 0);
   const result = await validateDiscountCode({
     store_id,
     code,
     cart_total,
     customer_id,
+    customer_group,
     items: lines.map((l) => ({
       product_id: l.product_id,
       category_id: l.category_id,
@@ -117,31 +120,44 @@ const quote = async ({ customer, items, coupon_code }) => {
   const lines = await priceLines(customer.store_id, items);
   const subtotal = lines.reduce((s, l) => s + l.base_price, 0);
   const tax = lines.reduce((s, l) => s + l.tax_amount, 0);
-  const shipping = 0;
+  const checkout = await settingsService.getSetting(currentTenantId(), "checkout");
+  const minOrder = parseFloat(checkout.min_order_value || 0);
+  const flatFee = parseFloat(checkout.flat_shipping_fee || 0);
+  const shippingCost = parseFloat(checkout.flat_shipping_cost || 0);
+  const freeAbove = checkout.free_shipping_above == null ? null : parseFloat(checkout.free_shipping_above);
+
+  if (minOrder > 0 && subtotal < minOrder) {
+    throw new AppError(`Minimum order value is ₹${minOrder.toFixed(2)}`, 400);
+  }
 
   let coupon = null;
   let couponDiscount = 0;
   const code = (coupon_code || "").trim();
   if (code) {
-    const redemption = await resolveCoupon({ store_id: customer.store_id, customer_id: customer.id, code, lines });
+    const redemption = await resolveCoupon({ store_id: customer.store_id, customer_id: customer.id, customer_group: customer.customer_group, code, lines });
     couponDiscount = Math.min(redemption.discount_amount, subtotal);
     coupon = { discount_id: redemption.discount_id, code: redemption.code, name: redemption.name, discount: round2(couponDiscount), auto: false };
   } else {
-    const offer = await bestAutoOffer({ store_id: customer.store_id, customer_id: customer.id, lines });
+    const offer = await bestAutoOffer({ store_id: customer.store_id, customer_id: customer.id, customer_group: customer.customer_group, lines });
     if (offer) {
       couponDiscount = Math.min(offer.discount_amount, subtotal);
       coupon = { discount_id: offer.discount_id, code: null, name: offer.name, discount: round2(couponDiscount), auto: true };
     }
   }
 
-  const raw = subtotal - couponDiscount + tax + shipping;
+  // The coupon lowers the taxable value, so tax shrinks by the same share (as createSale does)
+  const taxable = subtotal - couponDiscount;
+  const taxDue = subtotal > 0 ? tax * (taxable / subtotal) : tax;
+  const shipping = flatFee > 0 && (freeAbove == null || taxable < freeAbove) ? flatFee : 0;
+  const raw = taxable + taxDue + shipping;
   const total = Math.round(raw);
 
   return {
     lines,
     subtotal: round2(subtotal),
-    tax: round2(tax),
-    shipping,
+    tax: round2(taxDue),
+    shipping: round2(shipping),
+    shipping_cost: round2(shippingCost),
     coupon,
     discount: round2(couponDiscount),
     round_off: round2(total - raw),

@@ -14,19 +14,24 @@
 
 const env = require("../../config/env");
 const configService = require("../config/config.service");
+const { currentTenantId } = require("../../utils/tenantContext");
 
 const KEY = "seller_default_commission_pct";
 const CACHE_MS = 60 * 1000;
-let cache = null;
+const cache = new Map(); // tenant id -> rate; the setting is per shop
+
+const cacheKey = () => currentTenantId() ?? "platform";
 
 /** Marketplace default commission %: admin setting, else SELLER_DEFAULT_COMMISSION_PCT, else 10. */
 async function defaultRate() {
-  if (cache && cache.expires > Date.now()) return cache.value;
+  const key = cacheKey();
+  const hit = cache.get(key);
+  if (hit && hit.expires > Date.now()) return hit.value;
   const row = await configService.getConfig(KEY, null);
   const value = row && row.config_value !== null && row.config_value !== "" && !isNaN(parseFloat(row.config_value))
     ? parseFloat(row.config_value)
     : env.marketplace.defaultCommissionRate;
-  cache = { value, expires: Date.now() + CACHE_MS };
+  cache.set(key, { value, expires: Date.now() + CACHE_MS });
   return value;
 }
 
@@ -38,7 +43,7 @@ async function setDefaultRate(rate) {
     description: "Marketplace commission % for sellers without their own rate",
     store_id: null,
   });
-  cache = null;
+  cache.delete(cacheKey());
   return defaultRate();
 }
 

@@ -198,13 +198,13 @@ const adjustStock = async (data, user_id) => {
     product_id,
     store_id,
     quantity_change,
-    movement_type,
     notes,
-    reference_type,
-    reference_id,
     batch_id,
     variant_id,
   } = data;
+  const movement_type = "adjustment";
+  const reference_type = "manual";
+  const reference_id = null;
 
   const product = await Product.findByPk(product_id, {
     attributes: ["id", "name", "purchase_price"],
@@ -246,6 +246,32 @@ const adjustStock = async (data, user_id) => {
     if (quantity_after < 0) throw new AppError("Insufficient stock", 400);
 
     await inventory.update({ quantity: quantity_after }, { transaction: t });
+
+    // Keep batch totals in step with the inventory row
+    if (batch_id) {
+      const batch = await ProductBatch.findOne({ where: { id: batch_id }, transaction: t, lock: t.LOCK.UPDATE });
+      const left = parseFloat(batch.current_quantity) + parsedChange;
+      if (left < 0) throw new AppError("Batch does not have that much stock", 400);
+      await batch.update({ current_quantity: left, is_active: left > 0 ? 1 : 0 }, { transaction: t });
+    } else {
+      const batches = await ProductBatch.findAll({
+        where: { product_id, store_id, variant_id: variant_id || null, is_active: 1 },
+        order: parsedChange < 0 ? [["expiry_date", "ASC"], ["id", "ASC"]] : [["id", "DESC"]],
+        transaction: t, lock: t.LOCK.UPDATE,
+      });
+      if (parsedChange > 0 && batches.length) {
+        await batches[0].update({ current_quantity: parseFloat(batches[0].current_quantity) + parsedChange }, { transaction: t });
+      } else if (parsedChange < 0) {
+        let need = -parsedChange;
+        for (const b of batches) {
+          if (need <= 0) break;
+          const take = Math.min(need, parseFloat(b.current_quantity));
+          const left = parseFloat(b.current_quantity) - take;
+          await b.update({ current_quantity: left, is_active: left > 0 ? 1 : 0 }, { transaction: t });
+          need -= take;
+        }
+      }
+    }
 
     await StockMovement.create(
       {

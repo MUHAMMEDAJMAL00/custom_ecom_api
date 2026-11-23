@@ -14,6 +14,9 @@ module.exports = (sequelize) => {
       email: { type: DataTypes.STRING(150), allowNull: false },
       phone: { type: DataTypes.STRING(20), allowNull: false },
       password_hash: { type: DataTypes.STRING(255), allowNull: false },
+      // Sign-in lockout (see modules/shared/loginLockout.js)
+      failed_logins: { type: DataTypes.INTEGER, defaultValue: 0 },
+      locked_until: { type: DataTypes.DATE, allowNull: true },
       gst_number: { type: DataTypes.STRING(20), allowNull: true },
       pan_number: { type: DataTypes.STRING(20), allowNull: true },
       address: { type: DataTypes.TEXT, allowNull: true },
@@ -24,6 +27,16 @@ module.exports = (sequelize) => {
       bank_account_number: { type: DataTypes.STRING(40), allowNull: true },
       bank_ifsc: { type: DataTypes.STRING(20), allowNull: true },
       upi_id: { type: DataTypes.STRING(100), allowNull: true },
+      // Bank/UPI change waiting for admin approval (JSON of the four payout fields)
+      pending_payout_details: {
+        type: DataTypes.TEXT,
+        allowNull: true,
+        get() {
+          const raw = this.getDataValue("pending_payout_details");
+          try { return raw ? JSON.parse(raw) : null; } catch (_) { return null; }
+        },
+      },
+      payout_details_requested_at: { type: DataTypes.DATE, allowNull: true },
       // Platform commission % on this seller's sale lines; null = platform default
       commission_rate: { type: DataTypes.DECIMAL(5, 2), allowNull: true },
       status: {

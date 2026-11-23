@@ -9,14 +9,12 @@ const adjustStock = Joi.object({
     .not(0)
     .required()
     .messages({ "any.invalid": "quantity_change cannot be zero" }),
-  movement_type: Joi.string()
-    .valid("purchase", "sale", "adjustment", "return")
-    .required(),
-  notes: Joi.string().allow("", null),
-  reference_type: Joi.string()
-    .valid("sale", "purchase", "return", "manual")
-    .allow(null),
-  reference_id: Joi.number().integer().allow(null),
+  // Manual adjustments only: sale/purchase/return movements come from those documents,
+  // and fake ones would break the stock checks on cancel/confirm
+  movement_type: Joi.string().valid("adjustment").default("adjustment"),
+  notes: Joi.string().max(500).allow("", null),
+  reference_type: Joi.string().valid("manual").allow(null),
+  batch_id: Joi.number().integer().positive().allow(null),
 });
 
 const transferStock = Joi.object({

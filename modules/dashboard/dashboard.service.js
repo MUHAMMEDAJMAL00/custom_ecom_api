@@ -1,6 +1,6 @@
 "use strict";
 
-const { Op, fn, col, literal } = require("sequelize");
+const { Op, fn, col } = require("sequelize");
 const {
   Sale,
   SaleItem,
@@ -12,8 +12,29 @@ const {
   CashRegister,
   User,
   Unit,
+  Return,
+  ReturnItem,
 } = require("../../database/index");
-const { PROFIT_STATUSES, saleOwnCost, salePlatformProfit } = require("../../utils/saleProfit");
+const { saleNetFigures } = require("../../utils/saleProfit");
+
+const loadReturnsBySale = async (saleIds, store_id) => {
+  const map = new Map();
+  if (!saleIds.length) return map;
+  const rows = await Return.findAll({
+    where: {
+      sale_id: { [Op.in]: saleIds },
+      status: { [Op.in]: ["completed", "approved"] },
+      ...(store_id != null ? { store_id } : {}),
+    },
+    include: [{ model: ReturnItem, as: "items" }],
+  });
+  for (const row of rows) {
+    const list = map.get(row.sale_id) || [];
+    list.push(row);
+    map.set(row.sale_id, list);
+  }
+  return map;
+};
 
 const localDayKey = (value) => {
   const d = value instanceof Date ? value : new Date(value);
@@ -37,7 +58,11 @@ const getWeeklyStats = async (store_id) => {
   const tEnd = new Date(now);
   tEnd.setHours(23, 59, 59, 999);
 
-  const saleWhere = { status: { [Op.in]: PROFIT_STATUSES }, sale_date: { [Op.between]: [fStart, tEnd] } };
+  const saleWhere = {
+    financials_posted: 1,
+    status: { [Op.ne]: "cancelled" },
+    financials_posted_at: { [Op.between]: [fStart, tEnd] },
+  };
   if (store_id != null) saleWhere.store_id = store_id;
   const purchWhere = { status: "received", purchase_date: { [Op.between]: [fStart, tEnd] } };
   if (store_id != null) purchWhere.store_id = store_id;
@@ -45,11 +70,14 @@ const getWeeklyStats = async (store_id) => {
   const [saleRows, purchRows] = await Promise.all([
     Sale.findAll({
       where: saleWhere,
-      attributes: ["id", "sale_date", "total_amount", "discount_amount", "shipping_charge", "round_off", "status"],
+      attributes: ["id", "sale_date", "financials_posted_at", "total_amount", "tax_amount", "discount_amount", "shipping_charge", "shipping_cost", "round_off", "status"],
       include: [{
         model: SaleItem,
         as: "items",
-        attributes: ["quantity", "total_price", "discount_amount", "tax_amount", "purchase_price", "seller_id", "commission_amount"],
+        attributes: [
+          "id", "quantity", "total_price", "discount_amount", "tax_amount",
+          "purchase_price", "seller_id", "commission_rate", "commission_amount", "seller_earning",
+        ],
       }],
     }),
     Purchase.findAll({
@@ -63,13 +91,15 @@ const getWeeklyStats = async (store_id) => {
     }),
   ]);
 
+  const returnsBySale = await loadReturnsBySale(saleRows.map((row) => row.id), store_id);
   const saleMap = {};
   saleRows.forEach(row => {
     const sale = row.toJSON();
-    const key = localDayKey(sale.sale_date);
+    const key = localDayKey(sale.financials_posted_at || sale.sale_date);
+    const net = saleNetFigures(sale, returnsBySale.get(sale.id) || []);
     const day = saleMap[key] || { income: 0, profit: 0 };
-    day.income += parseFloat(sale.total_amount || 0);
-    day.profit += salePlatformProfit(sale);
+    day.income += net.netRevenue;
+    day.profit += net.profit;
     saleMap[key] = day;
   });
   const purchMap = {};
@@ -95,7 +125,12 @@ exports.getSummary = async (store_id) => {
   const sid = parseInt(store_id);
   if (!store_id || isNaN(sid)) throw Object.assign(new Error("store_id is required"), { status: 400 });
 
-  const todayWhereSale = { status: { [Op.in]: PROFIT_STATUSES }, created_at: todayRange(), store_id: sid };
+  const todayWhereSale = {
+    financials_posted: 1,
+    status: { [Op.ne]: "cancelled" },
+    financials_posted_at: todayRange(),
+    store_id: sid,
+  };
 
   const todayWherePurch = { status: "received", created_at: todayRange(), store_id: sid };
 
@@ -117,11 +152,14 @@ exports.getSummary = async (store_id) => {
   ] = await Promise.all([
     Sale.findAll({
       where: todayWhereSale,
-      attributes: ["id", "total_amount", "tax_amount", "discount_amount", "shipping_charge", "round_off", "status"],
+      attributes: ["id", "total_amount", "tax_amount", "discount_amount", "shipping_charge", "shipping_cost", "round_off", "status"],
       include: [{
         model: SaleItem,
         as: "items",
-        attributes: ["quantity", "total_price", "discount_amount", "tax_amount", "purchase_price", "seller_id", "commission_amount"],
+        attributes: [
+          "id", "quantity", "total_price", "discount_amount", "tax_amount",
+          "purchase_price", "seller_id", "commission_rate", "commission_amount", "seller_earning",
+        ],
       }],
     }),
     Purchase.findOne({
@@ -166,12 +204,14 @@ exports.getSummary = async (store_id) => {
     (row) => parseFloat(row.quantity) <= parseFloat(row["Product.alert_quantity"])
   ).length;
 
+  const todayReturnsBySale = await loadReturnsBySale(todaySales.map((s) => s.id), sid);
   const todaySaleRows = todaySales.map((row) => row.toJSON());
+  const todayNet = todaySaleRows.map((sale) => saleNetFigures(sale, todayReturnsBySale.get(sale.id) || []));
   const todayTotals = {
     count: todaySaleRows.length,
-    total: todaySaleRows.reduce((sum, sale) => sum + parseFloat(sale.total_amount || 0), 0),
-    cost: todaySaleRows.reduce((sum, sale) => sum + saleOwnCost(sale), 0),
-    profit: todaySaleRows.reduce((sum, sale) => sum + salePlatformProfit(sale), 0),
+    total: todayNet.reduce((sum, n) => sum + n.netRevenue, 0),
+    cost: todayNet.reduce((sum, n) => sum + n.netCost, 0),
+    profit: todayNet.reduce((sum, n) => sum + n.profit, 0),
   };
 
   return {
@@ -238,39 +278,55 @@ exports.getTopProducts = async (store_id, days) => {
   const since = new Date();
   since.setDate(since.getDate() - days);
 
-  const saleWhere = { status: { [Op.in]: PROFIT_STATUSES }, created_at: { [Op.gte]: since } };
+  const saleWhere = {
+    financials_posted: 1,
+    status: { [Op.ne]: "cancelled" },
+    financials_posted_at: { [Op.gte]: since },
+  };
   if (store_id != null) saleWhere.store_id = store_id;
 
-  const results = await SaleItem.findAll({
-    include: [
-      {
-        model: Sale,
-        attributes: [],
-        where: saleWhere,
-      },
-    ],
-    attributes: [
-      "product_id",
-      "product_name",
-      [fn("SUM", col("quantity")), "total_qty"],
-      [fn("SUM", col("total_price")), "total_revenue"],
-    ],
-    group: ["product_id", "product_name"],
-    order: [[literal("total_qty"), "DESC"]],
-    limit: 10,
-    raw: true,
+  const sales = await Sale.findAll({
+    where: saleWhere,
+    attributes: ["id"],
+    include: [{
+      model: SaleItem,
+      as: "items",
+      required: false,
+      attributes: ["id", "product_id", "product_name", "quantity", "total_price"],
+    }],
   });
+  const returnsBySale = await loadReturnsBySale(sales.map((s) => s.id), store_id);
+  const returnedByItem = new Map();
+  for (const list of returnsBySale.values()) {
+    for (const ret of list) {
+      for (const ri of ret.items || []) {
+        returnedByItem.set(ri.sale_item_id, (returnedByItem.get(ri.sale_item_id) || 0) + parseFloat(ri.quantity || 0));
+      }
+    }
+  }
 
-  return results.map((r) => ({
-    product_id: r.product_id,
-    name: r.product_name,
-    total_qty: parseFloat(r.total_qty),
-    total_revenue: parseFloat(r.total_revenue),
-  }));
+  const products = new Map();
+  for (const sale of sales) {
+    for (const item of sale.items || []) {
+      const sold = parseFloat(item.quantity || 0);
+      const netQty = Math.max(0, sold - (returnedByItem.get(item.id) || 0));
+      if (netQty <= 0) continue;
+      const key = `${item.product_id}|${item.product_name}`;
+      const row = products.get(key) || { product_id: item.product_id, name: item.product_name, total_qty: 0, total_revenue: 0 };
+      row.total_qty += netQty;
+      row.total_revenue += parseFloat(item.total_price || 0) * (netQty / (sold || 1));
+      products.set(key, row);
+    }
+  }
+
+  return [...products.values()]
+    .map((r) => ({ ...r, total_qty: Math.round(r.total_qty * 1000) / 1000, total_revenue: Math.round(r.total_revenue * 100) / 100 }))
+    .sort((a, b) => b.total_qty - a.total_qty)
+    .slice(0, 10);
 };
 
 exports.getRecentSales = async (store_id) => {
-  const where = { status: { [Op.in]: PROFIT_STATUSES } };
+  const where = { financials_posted: 1, status: { [Op.ne]: "cancelled" } };
   if (store_id != null) where.store_id = store_id;
 
   const sales = await Sale.findAll({
@@ -280,7 +336,10 @@ exports.getRecentSales = async (store_id) => {
       {
         model: SaleItem,
         as: "items",
-        attributes: ["quantity", "total_price", "discount_amount", "tax_amount", "purchase_price", "seller_id", "commission_amount"],
+        attributes: [
+          "id", "quantity", "total_price", "discount_amount", "tax_amount",
+          "purchase_price", "seller_id", "commission_rate", "commission_amount", "seller_earning",
+        ],
       },
     ],
     order: [["created_at", "DESC"]],
@@ -294,15 +353,20 @@ exports.getRecentSales = async (store_id) => {
       "tax_amount",
       "discount_amount",
       "shipping_charge",
+      "shipping_cost",
       "round_off",
       "total_cost",
       "created_at",
       "status",
     ],
   });
+  const returnsBySale = await loadReturnsBySale(sales.map((s) => s.id), store_id);
   return sales.map(s => {
     const item = s.toJSON();
-    item.total_profit = salePlatformProfit(item);
+    const net = saleNetFigures(item, returnsBySale.get(item.id) || []);
+    item.total_profit = net.profit;
+    item.total_cost = net.netCost;
+    item.net_amount = net.netRevenue;
     return item;
   });
 };

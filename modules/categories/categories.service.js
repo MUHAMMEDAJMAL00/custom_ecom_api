@@ -8,7 +8,7 @@ const AppError = require("../../utils/AppError");
 
 const include = (tenantId) => [
   { model: Category, as: "parent", attributes: ["id", "name", "slug"] },
-  { model: Category, as: "children", attributes: ["id", "name", "slug"], where: { is_active: 1, tenant_id: tenantId }, required: false },
+  { model: Category, as: "children", attributes: ["id", "name", "slug", "image_url", "parent_id", "sort_order"], where: { is_active: 1, tenant_id: tenantId }, required: false },
 ];
 const ORDER = [["sort_order", "ASC"], ["name", "ASC"]];
 
@@ -69,6 +69,31 @@ const getCategoryById = async (tenantId, id) => {
   return withChildFlag(category);
 };
 
+/**
+ * Storefront: the full active category tree, nested to any depth. The admin can put a
+ * category card on home sections for a grandchild, so the home page needs every level,
+ * not only the first two.
+ */
+const getPublicCategoryTree = async (tenantId, parentId = null) => {
+  const rows = await Category.findAll({
+    where: { tenant_id: tenantId, is_active: 1 },
+    attributes: ["id", "parent_id", "name", "slug", "description", "image_url", "sort_order"],
+    order: ORDER,
+    raw: true,
+  });
+  const byParent = new Map();
+  for (const row of rows) {
+    const key = row.parent_id ?? null;
+    if (!byParent.has(key)) byParent.set(key, []);
+    byParent.get(key).push(row);
+  }
+  const build = (id) => (byParent.get(id) || []).map((row) => ({ ...row, children: build(row.id) }));
+  const root = parentId === null || parentId === undefined || parentId === "" || parentId === "null"
+    ? null
+    : parseInt(parentId, 10);
+  return build(Number.isInteger(root) || root === null ? root : null);
+};
+
 /** Storefront: active category by slug, with its active children. */
 const getPublicCategory = async (tenantId, slug) => {
   const category = await Category.findOne({ where: { tenant_id: tenantId, slug, is_active: 1 }, include: include(tenantId) });
@@ -120,4 +145,4 @@ const deleteCategory = async (tenantId, id) => {
   return { message: "Category deleted" };
 };
 
-module.exports = { getAllCategories, getCategoryById, getPublicCategory, createCategory, updateCategory, deleteCategory };
+module.exports = { getAllCategories, getPublicCategoryTree, getCategoryById, getPublicCategory, createCategory, updateCategory, deleteCategory };

@@ -44,8 +44,8 @@ const createPurchase = Joi.object({
 });
 
 const updatePurchaseStatus = Joi.object({
-  status: Joi.string().valid("received", "pending", "cancelled").required(),
-  payment_status: Joi.string().valid("unpaid", "partial", "paid"),
+  // payment_status follows the recorded payments; it is never set by hand
+  status: Joi.string().valid("received", "cancelled").required(),
 });
 
 const addPayment = Joi.object({

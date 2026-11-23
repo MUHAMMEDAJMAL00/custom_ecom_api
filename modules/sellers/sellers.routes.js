@@ -10,9 +10,9 @@ const rateLimit = require("express-rate-limit");
 const c = require("./sellers.controller");
 const schema = require("./sellers.validation");
 const validate = require("../../middleware/validate");
-const { authenticate, requireRole } = require("../../middleware/auth");
+const { authenticate } = require("../../middleware/auth");
 const { authorize } = require("../../middleware/rbac");
-const { requireApprovedSeller } = require("../../middleware/seller");
+const { authenticateSeller, requireApprovedSeller } = require("../../middleware/seller");
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -22,17 +22,27 @@ const authLimiter = rateLimit({
   message: { success: false, message: "Too many attempts. Please try again in 15 minutes." },
 });
 
+// These routes can check the current password; keep a separate, tighter counter so
+// profile edits do not consume the login budget and password guessing is throttled.
+const sensitiveLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: "Too many attempts. Please try again in 15 minutes." },
+});
+
 // ─── /seller-auth ─────────────────────────────────────────────────────────────
 const sellerAuthRouter = express.Router();
 sellerAuthRouter.post("/signup", authLimiter, validate(schema.signup), c.signup);
 sellerAuthRouter.post("/login", authLimiter, validate(schema.login), c.login);
-sellerAuthRouter.get("/me", authenticate, requireRole("seller"), c.me);
-sellerAuthRouter.patch("/me", authenticate, requireApprovedSeller, validate(schema.updateProfile), c.updateMe);
-sellerAuthRouter.post("/change-password", authenticate, requireApprovedSeller, validate(schema.changePassword), c.changePassword);
+sellerAuthRouter.get("/me", authenticateSeller, requireApprovedSeller, c.me);
+sellerAuthRouter.patch("/me", sensitiveLimiter, authenticateSeller, requireApprovedSeller, validate(schema.updateProfile), c.updateMe);
+sellerAuthRouter.post("/change-password", sensitiveLimiter, authenticateSeller, requireApprovedSeller, validate(schema.changePassword), c.changePassword);
 
 // ─── /seller ──────────────────────────────────────────────────────────────────
 const sellerPortal = express.Router();
-sellerPortal.use(authenticate, requireApprovedSeller);
+sellerPortal.use(authenticateSeller, requireApprovedSeller);
 sellerPortal.get("/dashboard", c.dashboard);
 sellerPortal.get("/products", c.listProducts);
 sellerPortal.post("/products/upload-image", c.uploadProductImage);
@@ -70,6 +80,8 @@ adminSellers.patch("/:id/approve", authorize("sellers", "update"), c.approve);
 adminSellers.patch("/:id/reject", authorize("sellers", "update"), validate(schema.reject), c.reject);
 adminSellers.patch("/:id/suspend", authorize("sellers", "update"), validate(schema.suspend), c.suspend);
 adminSellers.patch("/:id/reactivate", authorize("sellers", "update"), c.reactivate);
+adminSellers.patch("/:id/payout-details/approve", authorize("sellers", "update"), c.approvePayoutDetails);
+adminSellers.patch("/:id/payout-details/reject", authorize("sellers", "update"), c.rejectPayoutDetails);
 adminSellers.get("/:id/payout-preview", authorize("sellers", "read"), c.previewPayout);
 adminSellers.post("/:id/payouts", authorize("sellers", "create"), validate(schema.createPayout), c.createPayout);
 

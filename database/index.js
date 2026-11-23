@@ -107,6 +107,7 @@ const OfferStrip = require("../modules/offerStrips/offer_strips.model")(sequeliz
 const { ProductReview, ReviewHelpfulVote } = require("../modules/reviews/review.model")(sequelize);
 const Seller = require("../modules/sellers/seller.model")(sequelize);
 const SellerPayout = require("../modules/sellers/seller_payout.model")(sequelize);
+const SellerClawback = require("../modules/sellers/seller_clawback.model")(sequelize);
 const OrderNotificationLog = require("../modules/order-notifications/order_notification_log.model")(sequelize);
 const RazorpayOrder = require("../modules/storefront/razorpay_order.model")(sequelize);
 const NewsletterSubscriber = require("../modules/storefront/newsletter_subscriber.model")(sequelize);
@@ -209,6 +210,7 @@ const models = {
   ReviewHelpfulVote,
   Seller,
   SellerPayout,
+  SellerClawback,
   OrderNotificationLog,
   RazorpayOrder,
   NewsletterSubscriber,

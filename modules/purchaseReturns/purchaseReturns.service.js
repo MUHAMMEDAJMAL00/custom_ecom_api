@@ -522,11 +522,21 @@ exports.create = async (data, user_id) => {
 };
 
 // ─── Update Status ────────────────────────────────────────────────────────────
-exports.updateStatus = async (id, status, user_id) => {
-  const ret = await exports.getById(id);
+const PURCHASE_RETURN_STATUSES = ["draft", "approved", "rejected", "completed", "cancelled"];
+
+exports.updateStatus = async (id, status, user_id, storeId = null) => {
+  if (!PURCHASE_RETURN_STATUSES.includes(status)) throw new AppError(`Invalid status: ${status}`, 400);
+  const ret = await exports.getById(id, storeId);
+  if (ret.status === "cancelled") throw new AppError("A cancelled return cannot be changed", 400);
+  if (ret.status === status) throw new AppError(`Return is already ${status}`, 400);
 
   await sequelize.transaction(async (t) => {
-    await PurchaseReturn.update({ status }, { where: { id }, transaction: t });
+    // Lock and require the status we read, so a concurrent cancel cannot reverse stock twice
+    const locked = await PurchaseReturn.findOne({ where: { id: ret.id }, transaction: t, lock: t.LOCK.UPDATE });
+    if (!locked || locked.status !== ret.status) {
+      throw new AppError("Return was changed by someone else. Reload and try again.", 409);
+    }
+    await PurchaseReturn.update({ status }, { where: { id: ret.id, status: ret.status }, transaction: t });
 
     // On cancel: reverse inventory, ledger, and JEs
     if (status === "cancelled" && ret.status !== "cancelled") {
@@ -534,7 +544,7 @@ exports.updateStatus = async (id, status, user_id) => {
         const variantId = item.variant_id || null;
         const inventory = await ProductInventory.findOne({
           where: { product_id: item.product_id, variant_id: variantId, store_id: ret.store_id },
-          transaction: t,
+          transaction: t, lock: t.LOCK.UPDATE,
         });
         if (inventory) {
           const qty_before = parseFloat(inventory.quantity);

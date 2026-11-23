@@ -29,9 +29,7 @@ const login = wrap(async (req, res) => {
 });
 
 const me = wrap(async (req, res) => {
-  const seller = await Seller.findByPk(req.user.seller_id);
-  if (!seller) return res.status(404).json({ success: false, message: "Seller not found" });
-  res.json({ success: true, data: sellerAuth.publicProfile(seller) });
+  res.json({ success: true, data: sellerAuth.publicProfile(req.sellerAccount) });
 });
 
 const updateMe = wrap(async (req, res) => {
@@ -110,6 +108,12 @@ const suspend = wrap(async (req, res) => {
 const reactivate = wrap(async (req, res) => {
   res.json({ success: true, data: await admin.reactivate(req.params.id, req.user.id) });
 });
+const approvePayoutDetails = wrap(async (req, res) => {
+  res.json({ success: true, data: await admin.decidePayoutDetails(req.params.id, true) });
+});
+const rejectPayoutDetails = wrap(async (req, res) => {
+  res.json({ success: true, data: await admin.decidePayoutDetails(req.params.id, false) });
+});
 const previewPayout = wrap(async (req, res) => {
   const periodTo = req.query.period_to || new Date().toISOString().slice(0, 10);
   res.json({ success: true, data: await admin.previewPayout(req.params.id, periodTo) });
@@ -124,7 +128,7 @@ const getPayout = wrap(async (req, res) => {
   res.json({ success: true, data: await admin.getPayout(req.params.payoutId) });
 });
 const markPaid = wrap(async (req, res) => {
-  res.json({ success: true, data: await admin.markPaid(req.params.payoutId, req.body) });
+  res.json({ success: true, data: await admin.markPaid(req.params.payoutId, req.body, req.user?.id) });
 });
 const cancelPayout = wrap(async (req, res) => {
   res.json({ success: true, data: await admin.cancelPayout(req.params.payoutId) });
@@ -139,6 +143,6 @@ module.exports = {
   signup, login, me, updateMe, changePassword,
   dashboard, listProducts, getProduct, createProduct, updateProduct, deactivateProduct, setStock,
   uploadProductImage, myOrders, myPayouts,
-  adminList, adminDetail, adminUpdate, approve, reject, suspend, reactivate,
+  adminList, adminDetail, adminUpdate, approve, reject, suspend, reactivate, approvePayoutDetails, rejectPayoutDetails,
   previewPayout, createPayout, listPayouts, getPayout, markPaid, cancelPayout, settlementReport,
 };

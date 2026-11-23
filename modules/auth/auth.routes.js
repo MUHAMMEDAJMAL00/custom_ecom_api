@@ -7,6 +7,9 @@ const controller = require("./auth.controller");
 const schema = require("./auth.validation");
 const validate = require("../../middleware/validate");
 const { authenticate } = require("../../middleware/auth");
+const { refreshCookie } = require("../../middleware/refreshCookie");
+
+router.use(refreshCookie("staff"));
 
 // Brute-force protection, counted per shop and IP
 const limiter = (max) => rateLimit({

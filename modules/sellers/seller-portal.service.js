@@ -3,15 +3,17 @@
 // Everything a signed-in seller can see or change. Every query is scoped to the
 // seller's own id — sellers never see other sellers' (or the platform's) data.
 
-// Seller portal (not mounted yet). Raw queries below filter by seller_id, and a seller
+// Seller portal (/seller). Raw queries below filter by seller_id, and a seller
 // belongs to one tenant, so they stay inside it.
 const { Op, QueryTypes } = require("sequelize");
 const {
-  Product, ProductInventory, StockMovement, SaleItem, Sale, SellerPayout, Category, Brand, sequelize,
+  Product, ProductInventory, StockMovement, SaleItem, Sale, SellerPayout, SellerClawback,
+  Category, Brand, sequelize,
 } = require("../../database/index");
 const productService = require("../products/products.service");
 const AppError = require("../../utils/AppError");
 const commission = require("./commission");
+const { currentTenantId } = require("../../utils/tenantContext");
 
 // Order statuses that count as real sales; cancelled/returned orders earn nothing
 const COUNTED_STATUSES = ["completed", "pending", "confirmed", "processing", "shipped", "delivered", "partial_return"];
@@ -21,6 +23,58 @@ const PAYABLE_STATUSES = ["completed", "delivered", "partial_return"];
 
 const num = (v) => Math.round(parseFloat(v || 0) * 100) / 100;
 
+/**
+ * Open, pending and already-paid clawbacks for a seller. `counted` is the part tied to
+ * sales that are still in the dashboard's earned statuses; fully returned sales are
+ * already excluded from those earnings, so their clawback must not be deducted twice.
+ */
+async function clawbackTotals(sellerId) {
+  const [rows, payouts] = await Promise.all([
+    SellerClawback.findAll({
+      where: { seller_id: sellerId },
+      attributes: ["amount", "payout_id", "sale_item_id"],
+      raw: true,
+    }),
+    SellerPayout.findAll({
+      where: { seller_id: sellerId },
+      attributes: ["id", "status"],
+      raw: true,
+    }),
+  ]);
+  const payoutStatus = new Map(payouts.map((p) => [p.id, p.status]));
+  let open = 0;
+  let pending = 0;
+  let paid = 0;
+  for (const row of rows) {
+    const amount = parseFloat(row.amount || 0);
+    if (row.payout_id == null) open += amount;
+    else if (payoutStatus.get(row.payout_id) === "pending") pending += amount;
+    else if (payoutStatus.get(row.payout_id) === "paid") paid += amount;
+  }
+
+  const [countedRow] = await sequelize.query(
+    `SELECT COALESCE(SUM(c.amount), 0) amount
+       FROM seller_clawbacks c
+       JOIN sale_items si ON si.id = c.sale_item_id
+       JOIN sales s ON s.id = si.sale_id AND s.deleted_at IS NULL
+      WHERE c.seller_id = :sellerId AND c.tenant_id = :tenantId
+        AND si.tenant_id = :tenantId AND s.tenant_id = :tenantId
+        AND s.status IN (:counted)`,
+    {
+      replacements: { sellerId, tenantId: currentTenantId(), counted: COUNTED_STATUSES },
+      type: QueryTypes.SELECT,
+    },
+  );
+
+  return {
+    open: num(open),
+    pending: num(pending),
+    paid: num(paid),
+    counted: num(countedRow?.amount),
+    total: num(open + pending + paid),
+  };
+}
+
 async function ownProduct(sellerId, productId) {
   const product = await Product.findOne({ where: { id: productId, seller_id: sellerId } });
   if (!product) throw new AppError("Product not found", 404);
@@ -29,29 +83,34 @@ async function ownProduct(sellerId, productId) {
 
 async function dashboard(sellerId) {
   const [products] = await sequelize.query(
-    "SELECT COUNT(*) total, SUM(is_active = 1) active FROM products WHERE seller_id = :sellerId",
-    { replacements: { sellerId }, type: QueryTypes.SELECT },
+    "SELECT COUNT(*) total, SUM(is_active = 1) active FROM products WHERE seller_id = :sellerId AND tenant_id = :tenantId",
+    { replacements: { sellerId, tenantId: currentTenantId() }, type: QueryTypes.SELECT },
   );
   const [sales] = await sequelize.query(
     `SELECT COUNT(DISTINCT si.sale_id) orders, COALESCE(SUM(si.quantity), 0) units,
             COALESCE(SUM(si.total_price), 0) gross, COALESCE(SUM(si.commission_amount), 0) commission,
             COALESCE(SUM(si.seller_earning), 0) earnings
        FROM sale_items si JOIN sales s ON s.id = si.sale_id AND s.deleted_at IS NULL
-      WHERE si.seller_id = :sellerId AND s.status IN (:counted)`,
-    { replacements: { sellerId, counted: COUNTED_STATUSES }, type: QueryTypes.SELECT },
+      WHERE si.seller_id = :sellerId AND s.status IN (:counted)
+        AND si.tenant_id = :tenantId AND s.tenant_id = :tenantId`,
+    { replacements: { sellerId, tenantId: currentTenantId(), counted: COUNTED_STATUSES }, type: QueryTypes.SELECT },
   );
   const [settlement] = await sequelize.query(
     `SELECT
         COALESCE(SUM(CASE WHEN p.status = 'paid' THEN si.seller_earning END), 0) paid,
-        COALESCE(SUM(CASE WHEN p.status = 'pending' THEN si.seller_earning END), 0) in_payout,
+        COALESCE(SUM(CASE WHEN p.status = 'pending' AND s.status IN (:payable) THEN si.seller_earning END), 0) in_payout,
         COALESCE(SUM(CASE WHEN si.payout_id IS NULL AND s.status IN (:payable) THEN si.seller_earning END), 0) ready
        FROM sale_items si
        JOIN sales s ON s.id = si.sale_id AND s.deleted_at IS NULL
-       LEFT JOIN seller_payouts p ON p.id = si.payout_id
-      WHERE si.seller_id = :sellerId`,
-    { replacements: { sellerId, payable: PAYABLE_STATUSES }, type: QueryTypes.SELECT },
+       LEFT JOIN seller_payouts p ON p.id = si.payout_id AND p.tenant_id = :tenantId
+      WHERE si.seller_id = :sellerId
+        AND si.tenant_id = :tenantId AND s.tenant_id = :tenantId`,
+    { replacements: { sellerId, tenantId: currentTenantId(), payable: PAYABLE_STATUSES }, type: QueryTypes.SELECT },
   );
-  const recent = await orders(sellerId, { page: 1, limit: 5 });
+  const [claws, recent] = await Promise.all([
+    clawbackTotals(sellerId),
+    orders(sellerId, { page: 1, limit: 5 }),
+  ]);
 
   return {
     products: { total: Number(products.total || 0), active: Number(products.active || 0) },
@@ -60,9 +119,16 @@ async function dashboard(sellerId) {
       units: num(sales.units),
       gross: num(sales.gross),
       commission: num(sales.commission),
-      earnings: num(sales.earnings),
+      // Earnings on partly returned lines have already been reduced in seller_earning;
+      // subtract the paid/open clawback for lines that are still counted.
+      earnings: num(parseFloat(sales.earnings || 0) - claws.counted),
     },
-    settlement: { paid: num(settlement.paid), in_payout: num(settlement.in_payout), ready_for_payout: num(settlement.ready) },
+    settlement: {
+      paid: num(parseFloat(settlement.paid || 0) - claws.paid),
+      in_payout: num(parseFloat(settlement.in_payout || 0) - claws.pending),
+      ready_for_payout: num(Math.max(0, parseFloat(settlement.ready || 0) - claws.open)),
+      clawback_open: claws.open,
+    },
     recent_orders: recent.data,
     // Rate on new orders (past order lines keep the rate they were sold at)
     commission_rate: await commission.rateFor(await require("../../database/index").Seller.findByPk(sellerId, { attributes: ["commission_rate"] })),
@@ -180,6 +246,6 @@ async function payouts(sellerId) {
 }
 
 module.exports = {
-  COUNTED_STATUSES, PAYABLE_STATUSES,
+  COUNTED_STATUSES, PAYABLE_STATUSES, clawbackTotals,
   dashboard, listProducts, getProduct, createProduct, updateProduct, deactivateProduct, setStock, orders, payouts,
 };

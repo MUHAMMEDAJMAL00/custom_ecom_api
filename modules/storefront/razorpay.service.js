@@ -41,7 +41,9 @@ const isConfigured = async () => {
   return !!own.key_secret && own.key_id !== PLACEHOLDER_KEY;
 };
 
-const mockAllowed = () => process.env.RAZORPAY_MOCK === "true" && env.node_env !== "production";
+// Same rule as config/env.js: anything other than NODE_ENV=development/test is production
+// (staging, prod, live...), so a forgotten RAZORPAY_MOCK=true can never give free orders.
+const mockAllowed = () => !env.isProd && process.env.RAZORPAY_MOCK === "true";
 
 async function client() {
   const own = await config();
@@ -96,6 +98,16 @@ const fetchPayment = async (paymentId) => {
   }
 };
 
+/** Captures an authorized payment (amount in paise) so it settles and can be refunded. */
+const capturePayment = async (paymentId, amount, currency = "INR") => {
+  try {
+    return await (await client()).payments.capture(paymentId, amount, currency);
+  } catch (err) {
+    if (err instanceof AppError) throw err;
+    throw new AppError("Could not complete the payment with Razorpay. Please contact support.", 502);
+  }
+};
+
 /** Refunds a captured payment in full (amount in paise). */
 const refundPayment = async (paymentId, amount) => {
   try {
@@ -115,5 +127,6 @@ module.exports = {
   verifyWebhookSignature,
   createOrder,
   fetchPayment,
+  capturePayment,
   refundPayment,
 };

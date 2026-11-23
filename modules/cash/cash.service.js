@@ -91,7 +91,12 @@ const openRegister = async (data, user_id) => {
 
     // 1. Cash sales not yet linked to any register today
     const todaySales = await Sale.findAll({
-      where: { store_id, status: "completed", sale_date: { [Op.between]: [from, to] } },
+      where: {
+        store_id,
+        financials_posted: 1,
+        status: { [Op.ne]: "cancelled" },
+        sale_date: { [Op.between]: [from, to] },
+      },
       attributes: ["id", "invoice_number"],
       transaction: t,
     });
@@ -99,7 +104,11 @@ const openRegister = async (data, user_id) => {
     if (todaySales.length > 0) {
       const alreadyLinkedSaleIds = (
         await CashMovement.findAll({
-          where: { store_id, reference_type: "sale", reference_id: todaySales.map(function (s) { return s.id; }) },
+          where: {
+            store_id,
+            reference_type: ["sale", "sale_payment"],
+            reference_id: todaySales.map(function (s) { return s.id; }),
+          },
           attributes: ["reference_id"],
           transaction: t,
         })
@@ -130,7 +139,7 @@ const openRegister = async (data, user_id) => {
 
     // 2. Cash refunds not yet linked to any register today
     const todayReturns = await ReturnModel.findAll({
-      where: { store_id, status: "completed", refund_method: "cash", return_date: { [Op.between]: [from, to] } },
+      where: { store_id, status: ["completed", "approved"], refund_method: "cash", return_date: { [Op.between]: [from, to] } },
       attributes: ["id", "return_number", "total_amount"],
       transaction: t,
     });
@@ -488,7 +497,12 @@ const getShiftSummary = async (store_id, user_id) => {
   to.setSeconds(to.getSeconds() - 1);
 
   // Sales since this register opened (or today if no open register)
-  const saleWhere = { store_id, status: "completed", sale_date: { [Op.between]: [from, to] } };
+  const saleWhere = {
+    store_id,
+    financials_posted: 1,
+    status: { [Op.ne]: "cancelled" },
+    sale_date: { [Op.between]: [from, to] },
+  };
   const sales = await Sale.findAll({
     where: saleWhere,
     attributes: ["id", "total_amount"],
@@ -527,7 +541,7 @@ const getShiftSummary = async (store_id, user_id) => {
   // Cash refunds since this register opened
   const { Return } = require("../../database/index");
   const refundSum = await Return.findAll({
-    where: { store_id, status: "completed", refund_method: "cash", return_date: { [Op.between]: [from, to] } },
+    where: { store_id, status: ["completed", "approved"], refund_method: "cash", return_date: { [Op.between]: [from, to] } },
     attributes: [[fn("SUM", col("total_amount")), "total"]],
     raw: true,
   });

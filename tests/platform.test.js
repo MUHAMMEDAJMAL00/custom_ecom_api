@@ -469,3 +469,26 @@ test("platform dashboard and audit log reflect what happened", async () => {
     assert.ok(actions.has(action), `audit has ${action}`);
   }
 });
+
+test("a Super Admin linked to the built-in owner role can manage platform users and roles", async () => {
+  const { db, api: call } = require("./helpers");
+  const ownerRole = await db.PlatformRole.findOne({ where: { name: "platform_owner", is_system: true } });
+  assert.ok(ownerRole, "the system owner role exists");
+  const bcrypt = require("bcrypt");
+  await db.PlatformUser.create({
+    name: "Linked Owner", email: "linked-owner@example.com", password_hash: await bcrypt.hash("linked-owner-pass", 4),
+    role: "platform_owner", platform_role_id: ownerRole.id,
+  });
+  const login = await call("POST", "/platform/auth/login", { body: { email: "linked-owner@example.com", password: "linked-owner-pass" } });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+  const token = login.body.data.token;
+  assert.equal((await call("GET", "/platform/users", { token })).status, 200);
+  assert.equal((await call("GET", "/platform/roles", { token })).status, 200);
+});
+
+test("the admin reads the shop root domain from the API, so both always agree", async () => {
+  const { api: call } = require("./helpers");
+  const res = await call("GET", "/platform/config");
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.root_domain, "platform.test");
+});

@@ -6,6 +6,8 @@ const asyncHandler = require("../../utils/asyncHandler");
 const { resolveTenant } = require("../../middleware/resolveTenant");
 const { authenticate } = require("../../middleware/auth");
 const requireModule = require("../../middleware/requireModule");
+const requireStore = require("../../middleware/requireStore");
+const clampPaging = require("../../middleware/clampPaging");
 const { stripTenant } = require("../../middleware/tenantBody");
 const { runWithTenant } = require("../../utils/tenantContext");
 
@@ -37,7 +39,7 @@ router.post(
   }),
 );
 
-router.use(resolveTenant, stripTenant);
+router.use(resolveTenant, stripTenant, clampPaging);
 
 // Public storefront
 router.use("/storefront", require("../../modules/storefront/storefront.routes"));
@@ -48,6 +50,8 @@ router.use("/auth", require("../../modules/auth/auth.routes"));
 // Tenant Admin — order on every mount: authenticate → requireModule → (route) authorize
 // moduleKey: one key, or an array = any of these modules (shared lookups)
 const admin = (moduleKey) => [authenticate, requireModule(moduleKey)];
+// Branch-scoped money screens: a user with no branch must not get the all-branches view
+const branchAdmin = (moduleKey) => [...admin(moduleKey), requireStore];
 
 router.use("/users", ...admin("staff"), require("../../modules/users/users.routes"));
 router.use("/roles", ...admin(["roles", "staff"]), require("../../modules/roles/roles.routes"));
@@ -71,6 +75,9 @@ router.use("/offer-strips", ...admin("discounts"), r("offerStrips/offerStrips.ro
 router.use("/discounts", ...admin("discounts"), r("discounts/discounts.routes"));
 router.use("/reviews", ...admin("reviews"), r("reviews/reviews.routes").admin);
 router.use("/sellers", ...admin("marketplace"), r("sellers/sellers.routes").adminSellers);
+// Seller Centre: public signup/login and the seller's own portal (seller tokens, not staff)
+router.use("/seller-auth", requireModule("marketplace"), r("sellers/sellers.routes").sellerAuthRouter);
+router.use("/seller", requireModule("marketplace"), r("sellers/sellers.routes").sellerPortal);
 router.use("/inventory", ...admin("inventory"), r("inventory/inventory.routes"));
 router.use("/vendors", ...admin("vendors"), r("vendors/vendors.routes"));
 router.use("/customers", ...admin("customers"), r("customers/customers.routes"));
@@ -86,14 +93,14 @@ router.use("/wastages", ...admin("wastage"), r("wastage/wastage.routes"));
 router.use("/units", ...admin(["units", "catalog"]), r("units/units.routes"));
 router.use("/taxes", ...admin(["taxes", "catalog"]), r("taxes/tax-group.routes"));
 router.use("/cash", ...admin("pos"), r("cash/cash.routes"));
-router.use("/reports", ...admin("reports"), r("reports/reports.routes"));
-router.use("/gst", ...admin("gst"), r("gst/gst.routes"));
-router.use("/dashboard", ...admin("dashboard"), r("dashboard/dashboard.routes"));
+router.use("/reports", ...branchAdmin("reports"), r("reports/reports.routes"));
+router.use("/gst", ...branchAdmin("gst"), r("gst/gst.routes"));
+router.use("/dashboard", ...branchAdmin("dashboard"), r("dashboard/dashboard.routes"));
 router.use("/notifications", ...admin("notifications"), r("notifications/notifications.routes"));
 router.use("/customer-payments", ...admin("customer_payments"), r("customerPayments/customerPayments.routes"));
 router.use("/supplier-payments", ...admin("supplier_payments"), r("supplierPayments/supplierPayments.routes"));
-router.use("/expenses", ...admin("expenses"), r("expenses/expenses.routes"));
-router.use("/payroll", ...admin("payroll"), r("payroll/payroll.routes"));
+router.use("/expenses", ...branchAdmin("expenses"), r("expenses/expenses.routes"));
+router.use("/payroll", ...branchAdmin("payroll"), r("payroll/payroll.routes"));
 router.use("/payment-sources", ...admin(["payment_methods", "online_payments"]), r("paymentSources/paymentSources.routes"));
 router.use("/newsletter-subscribers", ...admin("newsletter"), r("newsletter/newsletter.routes"));
 router.use("/centrix", ...admin("messaging"), r("centrix/centrix.routes"));
@@ -105,6 +112,6 @@ for (const [path, file] of [
   ["/debit-notes", "debitNotes/debitNotes.routes"],
   ["/assets", "assets/assets.routes"],
   ["/recurring-jes", "recurringJE/recurringJE.routes"],
-]) router.use(path, ...admin("accounting"), r(file));
+]) router.use(path, ...branchAdmin("accounting"), r(file));
 
 module.exports = router;

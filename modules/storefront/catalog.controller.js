@@ -247,7 +247,7 @@ const onlineOrderUserId = async () => {
 // Loads the signed-in customer and checks they can order online.
 const loadCheckoutCustomer = async (req, res) => {
   const customer = await Customer.findByPk(req.user.id, {
-    attributes: ["id", "store_id", "name", "phone", "email"],
+    attributes: ["id", "store_id", "name", "phone", "email", "customer_group"],
   });
   if (!customer) {
     res.status(404).json({ success: false, message: "Customer not found" });
@@ -306,6 +306,7 @@ const claimOnlinePayment = async ({ customer, body, amount }) => {
   }
 
   let paymentId = null;
+  let payment = null;
   if (rzpOrder.is_mock) {
     if (!razorpay.mockAllowed()) throw new AppError("Payment not recognised", 400);
   } else {
@@ -313,7 +314,7 @@ const claimOnlinePayment = async ({ customer, body, amount }) => {
     if (!(await razorpay.verifyCheckoutSignature(razorpay_order_id, razorpay_payment_id, razorpay_signature))) {
       throw new AppError("Payment verification failed", 400);
     }
-    const payment = await razorpay.fetchPayment(razorpay_payment_id);
+    payment = await razorpay.fetchPayment(razorpay_payment_id);
     if (payment.order_id !== razorpay_order_id
       || Number(payment.amount) !== rzpOrder.amount
       || !["captured", "authorized"].includes(payment.status)) {
@@ -328,7 +329,31 @@ const claimOnlinePayment = async ({ customer, body, amount }) => {
     { where: { id: rzpOrder.id, status: ["created", "captured"] } },
   );
   if (!claimed) throw new AppError("This payment has already been used for an order", 409);
+
+  // An authorized payment is only a hold: capture it so it settles (and can be refunded)
+  if (payment && payment.status === "authorized") {
+    try {
+      await razorpay.capturePayment(paymentId, rzpOrder.amount);
+    } catch (err) {
+      // Not captured: let the customer retry with the same payment
+      await RazorpayOrder.update({ status: "created" }, { where: { id: rzpOrder.id, sale_id: null } }).catch(() => {});
+      throw err;
+    }
+  }
+  rzpOrder.razorpay_payment_id = paymentId;
   return rzpOrder;
+};
+
+// The order could not be created after the customer paid: give the money back now
+// instead of leaving it for support. Failures are logged and the row stays "captured".
+const refundUnfulfilledPayment = async (rzpOrder, reason) => {
+  if (!rzpOrder || rzpOrder.is_mock || !rzpOrder.razorpay_payment_id) return;
+  try {
+    await razorpay.refundPayment(rzpOrder.razorpay_payment_id, rzpOrder.amount);
+    await RazorpayOrder.update({ status: "refunded" }, { where: { id: rzpOrder.id, sale_id: null } });
+  } catch (err) {
+    console.error(`[checkout] auto-refund failed for payment ${rzpOrder.razorpay_payment_id} (${reason}): ${err.message}`);
+  }
 };
 
 // ─── Place Order (authenticated customer) ─────────────────────────────────────
@@ -355,7 +380,7 @@ const placeOrder = async (req, res, next) => {
           reference_number: claimedPayment.razorpay_payment_id || null,
           notes: claimedPayment.is_mock ? "Test payment (mock mode)" : `Razorpay order ${claimedPayment.razorpay_order_id}`,
         }]
-      : [{ payment_method: "credit", amount: 0, notes: "COD - payment on delivery" }];
+      : []; // COD has not paid anything yet; the cash payment is recorded on delivery
 
     const saleData = {
       store_id: customer.store_id,
@@ -376,20 +401,22 @@ const placeOrder = async (req, res, next) => {
       promo_discount_id: priced.coupon ? priced.coupon.discount_id : null,
       promo_code: priced.coupon ? priced.coupon.code : null,
       shipping_charge: priced.shipping,
+      shipping_cost: priced.shipping_cost,
       shipping_address: shippingSnapshot(shipping_address),
       notes: notes || null,
     };
 
     // sales.user_id references staff users, not customers: record online orders under
     // the configured online-order user (or the first active admin).
-    const result = await salesService.createSale(saleData, await onlineOrderUserId());
+    const result = await salesService.createSale(saleData, await onlineOrderUserId(), { trustedPrices: true });
     if (claimedPayment) await claimedPayment.update({ sale_id: result.id });
     orderNotifications.notifyInBackground(result.id, "placed");
     res.status(201).json({ success: true, data: result });
   } catch (err) {
-    // The order failed after the payment was claimed: free it so support can retry/refund
+    // The order failed after the payment was claimed: free the row and refund the customer
     if (claimedPayment) {
       await RazorpayOrder.update({ status: "captured" }, { where: { id: claimedPayment.id, sale_id: null } }).catch(() => {});
+      await refundUnfulfilledPayment(claimedPayment, err.message);
     }
     next(err);
   }
@@ -446,7 +473,7 @@ const razorpayWebhook = async (req, res) => {
     await RazorpayOrder.update(
       { status: "captured", razorpay_payment_id: payment.id },
       { where: { razorpay_order_id: payment.order_id, status: "created" } },
-    ).catch(() => {});
+    ).catch((err) => console.error(`[razorpay-webhook] order ${payment.order_id}: ${err.message}`));
   }
   res.json({ success: true });
 };

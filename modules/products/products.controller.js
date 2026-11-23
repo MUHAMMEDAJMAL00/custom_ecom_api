@@ -341,20 +341,54 @@ const bulkPriceUpdate = async (req, res, next) => {
   }
 };
 
-const importProductTemplate = (_req, res) => {
-  const XLSX = require("xlsx");
+const MAX_IMPORT_ROWS = 5000;
+
+/** Reads the first sheet into objects keyed by the header row ("" for empty cells). */
+async function readSheetRows(buffer) {
+  const ExcelJS = require("exceljs");
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+  const ws = wb.worksheets[0];
+  if (!ws) return [];
+  const cellText = (cell) => {
+    const v = cell.value;
+    if (v == null) return "";
+    if (v instanceof Date) return v.toISOString();
+    if (typeof v === "object") return v.text ?? v.result ?? (v.richText ? v.richText.map((t) => t.text).join("") : "");
+    return v;
+  };
+  const headers = [];
+  ws.getRow(1).eachCell({ includeEmpty: true }, (cell, col) => { headers[col] = String(cellText(cell)).trim(); });
+  const rows = [];
+  for (let r = 2; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r);
+    if (!row.hasValues) continue;
+    const obj = {};
+    headers.forEach((h, col) => { if (h) obj[h] = cellText(row.getCell(col)); });
+    rows.push(obj);
+    if (rows.length > MAX_IMPORT_ROWS) break;
+  }
+  return rows;
+}
+
+const importProductTemplate = async (_req, res, next) => {
+  const ExcelJS = require("exceljs");
   const headers = [
     ["name","sku","barcode","selling_price","purchase_price","mrp","tax_rate","unit","unit_value","category","category_image_url","subcategory","subcategory_image_url","description","brand","hsn_code","discount_name","discount_percent","image_url","is_active"],
     ["Sample Product","SKU001","","99.00","60.00","110.00","18","Kilogram","1","Apparel","/uploads/categories/apparel.jpg","T-Shirts","/uploads/categories/tshirts.jpg","Sample description","BrandA","0401","Summer Sale","10","/uploads/products/sample.jpg","1"],
   ];
-  const ws = XLSX.utils.aoa_to_sheet(headers);
-  ws["!cols"] = headers[0].map(() => ({ wch: 18 }));
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "Products");
-  const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
-  res.setHeader("Content-Disposition", 'attachment; filename="products_template.xlsx"');
-  res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-  res.send(buf);
+  try {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("Products");
+    headers.forEach((row) => ws.addRow(row));
+    ws.columns.forEach((col) => { col.width = 18; });
+    const buf = await wb.xlsx.writeBuffer();
+    res.setHeader("Content-Disposition", 'attachment; filename="products_template.xlsx"');
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.send(Buffer.from(buf));
+  } catch (e) {
+    next(e);
+  }
 };
 
 const importProducts = (req, res, next) => {
@@ -364,25 +398,29 @@ const importProducts = (req, res, next) => {
     if (!req.file) return res.status(400).json({ success: false, message: "No file uploaded" });
 
     try {
-      const XLSX = require("xlsx");
-      const { Category, Unit, TaxGroup, Discount, Store } = require("../../database/index");
+      const { Category, Unit, TaxGroup, Discount, sequelize } = require("../../database/index");
 
-      const wb = XLSX.read(req.file.buffer, { type: "buffer" });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const rows = XLSX.utils.sheet_to_json(ws, { defval: "" });
+      let rows;
+      try {
+        rows = await readSheetRows(req.file.buffer);
+      } catch {
+        return res.status(400).json({ success: false, message: "Could not read the file. Upload a valid .xlsx workbook." });
+      }
 
       if (!rows.length) return res.json({ success: true, created: 0, errors: [] });
+      if (rows.length > MAX_IMPORT_ROWS) {
+        return res.status(400).json({ success: false, message: `Import is limited to ${MAX_IMPORT_ROWS} rows per file.` });
+      }
 
-      // Ensure store_id is valid for creating discounts (which require non-null store_id)
-      let importStoreId = req.storeId;
+      // Products, categories and discounts belong to a branch, so an import needs one
+      const importStoreId = req.storeId;
       if (!importStoreId) {
-        const defaultStore = await Store.findOne({ where: { is_active: 1 }, order: [["id", "ASC"]] });
-        importStoreId = defaultStore ? defaultStore.id : null;
+        return res.status(400).json({ success: false, message: "Select a branch before importing products." });
       }
 
       // Pre-load existing data for name-based lookup
       const [allCats, allUnits, allTaxGroups, allDiscounts] = await Promise.all([
-        Category.findAll({ where: { store_id: importStoreId }, attributes: ["id","name","parent_id"] }),
+        Category.findAll({ attributes: ["id","name","parent_id"] }),
         Unit.findAll({ where: { [Op.or]: [{ store_id: importStoreId }, { store_id: null }] }, attributes: ["id","name"] }),
         TaxGroup.findAll({ where: { [Op.or]: [{ store_id: importStoreId }, { store_id: null }] }, attributes: ["id","rate","name","tax_type"] }),
         Discount.findAll({ where: { store_id: importStoreId }, attributes: ["id","name","discount_value","discount_value_type"] }),
@@ -399,7 +437,7 @@ const importProducts = (req, res, next) => {
 
       const importCatCache = {};
 
-      async function resolveCategory(name, parentId, imageUrl) {
+      async function resolveCategory(name, parentId, imageUrl, transaction) {
         if (!name) return null;
         const key = name.trim().toLowerCase() + "|" + (parentId || "0");
         const cached = importCatCache[key] || catMap[key];
@@ -407,30 +445,30 @@ const importProducts = (req, res, next) => {
         const baseSlug = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "cat";
         let slug = baseSlug;
         let counter = 0;
-        while (await Category.findOne({ where: { store_id: importStoreId, slug } })) {
+        while (await Category.findOne({ where: { slug }, transaction })) {
           counter++;
           slug = baseSlug + "-" + counter;
         }
         const cat = await Category.create({
-          store_id: importStoreId, name: name.trim(),
+          name: name.trim(),
           slug, parent_id: parentId, is_active: 1,
           image_url: imageUrl || null,
-        });
+        }, { transaction });
         importCatCache[key] = cat.id;
         catMap[key] = cat.id;
         return cat.id;
       }
 
-      async function resolveUnit(name) {
+      async function resolveUnit(name, transaction) {
         if (!name) return null;
         const key = name.trim().toLowerCase();
         if (unitMap[key]) return unitMap[key];
-        const unit = await Unit.create({ name: name.trim(), store_id: importStoreId });
+        const unit = await Unit.create({ name: name.trim(), store_id: importStoreId }, { transaction });
         unitMap[key] = unit.id;
         return unit.id;
       }
 
-      async function resolveTaxGroup(rate) {
+      async function resolveTaxGroup(rate, transaction) {
         const numRate = parseFloat(rate);
         if (!numRate || isNaN(numRate)) return null;
         const existing = taxGroupMap[numRate];
@@ -440,12 +478,12 @@ const importProducts = (req, res, next) => {
           name, rate: numRate, category: "GST",
           tax_type: "exclusive", is_active: 1,
           store_id: importStoreId,
-        });
+        }, { transaction });
         taxGroupMap[numRate] = group;
         return group.id;
       }
 
-      async function resolveDiscount(name, percent) {
+      async function resolveDiscount(name, percent, transaction) {
         const dName = String(name || "").trim();
         const dPercent = parseFloat(percent) || 0;
         if (!dName || !dPercent) return null;
@@ -458,72 +496,90 @@ const importProducts = (req, res, next) => {
           discount_value_type: "percent",
           apply_to: "product",
           is_active: 1,
-        });
+        }, { transaction });
         discountMap[key] = discount;
         return discount.id;
       }
 
-      const results = { created: 0, skipped: 0, errors: [] };
-
+      // Validate first: a bad row rejects the whole sheet before anything is written.
+      const rowErrors = [];
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i];
         const rowNum = i + 2;
-
-        const name = String(r.name || "").trim();
-        const sku = String(r.sku || "").trim();
-        const sellingPrice = parseFloat(r.selling_price);
-
-        if (!name) { results.errors.push(`Row ${rowNum}: name is required`); results.skipped++; continue; }
-        if (!sku)  { results.errors.push(`Row ${rowNum}: sku is required`); results.skipped++; continue; }
-        if (isNaN(sellingPrice)) { results.errors.push(`Row ${rowNum}: selling_price must be a number`); results.skipped++; continue; }
-
-        const unit_id = await resolveUnit(String(r.unit || "").trim());
-        const tax_group_id = await resolveTaxGroup(r.tax_rate);
-        const discount_id = await resolveDiscount(r.discount_name, r.discount_percent);
-
-        const parentCatName = String(r.category || "").trim();
-        const parentCatImage = String(r.category_image_url || "").trim() || null;
-        const subcatName = String(r.subcategory || "").trim();
-        const subcatImage = String(r.subcategory_image_url || "").trim() || null;
-
-        let category_id = null;
-        if (subcatName && parentCatName) {
-          const parentId = await resolveCategory(parentCatName, null, parentCatImage);
-          category_id = await resolveCategory(subcatName, parentId, subcatImage);
-        } else if (parentCatName) {
-          category_id = await resolveCategory(parentCatName, null, parentCatImage);
-        }
-
-        const taxRate = parseFloat(r.tax_rate) || 0;
-        const productData = {
-          store_id: importStoreId,
-          name,
-          sku,
-          barcode: String(r.barcode || "").trim() || null,
-          selling_price: sellingPrice,
-          purchase_price: parseFloat(r.purchase_price) || 0,
-          mrp: r.mrp !== "" && r.mrp != null ? parseFloat(r.mrp) : null,
-          tax_rate: taxRate,
-          tax_group_id,
-          unit_id: unit_id || null,
-          unit_value: String(r.unit_value || "").trim() || null,
-          description: String(r.description || "").trim() || null,
-          brand: String(r.brand || "").trim() || null,
-          hsn_code: String(r.hsn_code || "").trim() || null,
-          discount_id: discount_id || null,
-          image_url: String(r.image_url || "").trim() || null,
-          category_id: category_id || null,
-          is_active: r.is_active !== "" ? parseInt(r.is_active) : 1,
-        };
-
-        try {
-          await productService.createProduct(productData);
-          results.created++;
-        } catch (e) {
-          results.errors.push(`Row ${rowNum} (${name}): ${e.message}`);
-          results.skipped++;
-        }
+        if (!String(r.name || "").trim()) rowErrors.push(`Row ${rowNum}: name is required`);
+        if (!String(r.sku || "").trim()) rowErrors.push(`Row ${rowNum}: sku is required`);
+        if (isNaN(parseFloat(r.selling_price))) rowErrors.push(`Row ${rowNum}: selling_price must be a number`);
       }
+      if (rowErrors.length) {
+        return res.status(400).json({
+          success: false,
+          message: "Nothing was imported. Fix these rows and upload again.",
+          errors: rowErrors,
+        });
+      }
+
+      const results = await sequelize.transaction(async (transaction) => {
+        const outcome = { created: 0, skipped: 0, errors: [] };
+
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i];
+          const rowNum = i + 2;
+
+          const name = String(r.name || "").trim();
+          const sku = String(r.sku || "").trim();
+          const sellingPrice = parseFloat(r.selling_price);
+
+          const unit_id = await resolveUnit(String(r.unit || "").trim(), transaction);
+          const tax_group_id = await resolveTaxGroup(r.tax_rate, transaction);
+          const discount_id = await resolveDiscount(r.discount_name, r.discount_percent, transaction);
+
+          const parentCatName = String(r.category || "").trim();
+          const parentCatImage = String(r.category_image_url || "").trim() || null;
+          const subcatName = String(r.subcategory || "").trim();
+          const subcatImage = String(r.subcategory_image_url || "").trim() || null;
+
+          let category_id = null;
+          if (subcatName && parentCatName) {
+            const parentId = await resolveCategory(parentCatName, null, parentCatImage, transaction);
+            category_id = await resolveCategory(subcatName, parentId, subcatImage, transaction);
+          } else if (parentCatName) {
+            category_id = await resolveCategory(parentCatName, null, parentCatImage, transaction);
+          }
+
+          const taxRate = parseFloat(r.tax_rate) || 0;
+          const productData = {
+            store_id: importStoreId,
+            name,
+            sku,
+            barcode: String(r.barcode || "").trim() || null,
+            selling_price: sellingPrice,
+            purchase_price: parseFloat(r.purchase_price) || 0,
+            mrp: r.mrp !== "" && r.mrp != null ? parseFloat(r.mrp) : null,
+            tax_rate: taxRate,
+            tax_group_id,
+            unit_id: unit_id || null,
+            unit_value: String(r.unit_value || "").trim() || null,
+            description: String(r.description || "").trim() || null,
+            brand: String(r.brand || "").trim() || null,
+            hsn_code: String(r.hsn_code || "").trim() || null,
+            discount_id: discount_id || null,
+            image_url: String(r.image_url || "").trim() || null,
+            category_id: category_id || null,
+            is_active: r.is_active !== "" ? parseInt(r.is_active) : 1,
+          };
+
+          try {
+            await productService.createProduct(productData, { transaction, skipReload: true });
+            outcome.created++;
+          } catch (e) {
+            // One failure rolls back every row, so a retry cannot duplicate half a sheet.
+            e.message = `Row ${rowNum} (${name}): ${e.message}`;
+            throw e;
+          }
+        }
+
+        return outcome;
+      });
 
       res.json({ success: true, ...results });
     } catch (e) {

@@ -181,7 +181,13 @@ const getAccountStatement = async (store_id, account_id, filters = {}) => {
   const opening = parseFloat(account.opening_balance || 0);
   const creditNormal = ["Liability", "Equity", "Income"].includes(account.category && account.category.group);
   let balance = opening;
-  const statement = lines.map((l) => {
+  // The opening balance is already represented by account.opening_balance. Its
+  // bookkeeping entry (created when the account was added) must not be counted twice.
+  const statementLines = lines.filter((l) => !(
+    l.JournalEntry.reference_type === "opening_balance" &&
+    Number(l.JournalEntry.reference_id) === Number(account.id)
+  ));
+  const statement = statementLines.map((l) => {
     const d = parseFloat(l.debit || 0);
     const c = parseFloat(l.credit || 0);
     balance += creditNormal ? c - d : d - c;

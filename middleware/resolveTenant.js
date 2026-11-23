@@ -23,9 +23,14 @@ function cached(map, key) {
   return hit && hit.expires > Date.now() ? hit : null;
 }
 
+// X-Forwarded-Host is client-controlled unless the proxy overwrites it, so it is only read
+// when the deployment says so. nginx should pass the real host as Host ($host).
+const TRUST_FORWARDED_HOST = process.env.TRUST_FORWARDED_HOST === "true";
+
 /** Host without port, lowercased, or null. */
 function hostOf(req) {
-  const raw = (req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+  const header = (TRUST_FORWARDED_HOST && req.headers["x-forwarded-host"]) || req.headers.host || "";
+  const raw = header.split(",")[0].trim().toLowerCase();
   return raw.replace(/:\d+$/, "") || null;
 }
 
@@ -46,7 +51,13 @@ async function tenantIdForHost(host) {
 
 async function tenantIdForSlug(slug) {
   const { Tenant } = require("../database/index");
-  const row = await Tenant.findOne({ where: { slug: String(slug).toLowerCase() }, attributes: ["id"], raw: true });
+  // A deleted shop's slug can be reused, so skip deleted rows and prefer the newest
+  const row = await Tenant.findOne({
+    where: { slug: String(slug).toLowerCase(), status: { [Op.ne]: TENANT_STATUS.DELETED } },
+    attributes: ["id"],
+    order: [["id", "DESC"]],
+    raw: true,
+  });
   return row ? row.id : null;
 }
 

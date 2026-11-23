@@ -24,7 +24,10 @@ const createReturn = Joi.object({
       }),
     )
     .min(1)
-    .required(),
+    .required()
+    // One return line per sale item: duplicate ids would bypass the quantity check
+    // (and could refund/claw back more than the item earned).
+    .unique((a, b) => a.sale_item_id === b.sale_item_id),
 });
 
 const approveRequest = Joi.object({

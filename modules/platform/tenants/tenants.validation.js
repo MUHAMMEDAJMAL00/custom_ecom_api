@@ -1,5 +1,5 @@
 const Joi = require("joi");
-const { LAYOUT_TEMPLATES } = require("../../../config/constants");
+const { layoutTemplate } = require("../../../config/layouts");
 const { schema: themeSchema } = require("../../settings/theme");
 
 const optional = (max) => Joi.string().trim().max(max).allow("", null);
@@ -29,7 +29,7 @@ const createTenant = Joi.object({
     favicon_url: optional(500),
   }).required(),
   design: Joi.object({
-    layout_template: Joi.string().valid(...LAYOUT_TEMPLATES).default("classic"),
+    layout_template: layoutTemplate().default("default"),
     theme: themeSchema.fork(Object.keys(themeSchema.describe().keys), (s) => s.optional()).default({}),
   }).default(),
   modules: Joi.array().items(Joi.string().trim().max(50)).max(100).default([]),
@@ -66,7 +66,7 @@ const updateTenant = Joi.object({
   currency: Joi.string().trim().uppercase().length(3),
   timezone: Joi.string().trim().max(50),
   locale: Joi.string().trim().max(10),
-  layout_template: Joi.string().valid(...LAYOUT_TEMPLATES),
+  layout_template: layoutTemplate(),
   logo_url: optional(500),
   favicon_url: optional(500),
 }).min(1);

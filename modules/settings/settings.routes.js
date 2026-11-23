@@ -4,7 +4,7 @@ const express = require("express");
 const Joi = require("joi");
 const router = express.Router();
 const { Tenant } = require("../../database/index");
-const { LAYOUT_TEMPLATES } = require("../../config/constants");
+const { layoutTemplate, resolveLayout } = require("../../config/layouts");
 const settingsService = require("./settings.service");
 const { schema: themeSchema } = require("./theme");
 const validate = require("../../middleware/validate");
@@ -21,12 +21,12 @@ const mail = require("../../services/mail.service");
 // ─── Theme and layout (screen 12) ────────────────────────────────────────────
 const themeBody = Joi.object({
   theme: themeSchema.required(),
-  layout_template: Joi.string().valid(...LAYOUT_TEMPLATES),
+  layout_template: layoutTemplate(),
 });
 
 router.get("/theme", requireModule("website"), authorize("home_sections", "read"), asyncHandler(async (req, res) => {
   const theme = await settingsService.getSetting(req.tenantId, "theme");
-  res.json({ success: true, data: { theme, layout_template: req.tenant.layout_template } });
+  res.json({ success: true, data: { theme, layout_template: resolveLayout(req.tenant.layout_template) } });
 }));
 
 router.put("/theme", requireModule("website"), authorize("home_sections", "update"), validate(themeBody), asyncHandler(async (req, res) => {

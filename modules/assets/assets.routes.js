@@ -13,7 +13,7 @@ router.use(authenticate);
 router.get( "/",                    authorize("assets", "read"),   ctrl.getAll);
 router.get( "/:id",                 authorize("assets", "read"),   ctrl.getById);
 router.post("/",                    authorize("assets", "create"), validate(schema.createAsset), ctrl.create);
-router.put( "/:id",                 authorize("assets", "update"), ctrl.update);
+router.put( "/:id",                 authorize("assets", "update"), validate(schema.updateAsset), ctrl.update);
 router.post("/:id/depreciation",    authorize("assets", "update"), validate(schema.postDepreciation), ctrl.postDepreciation);
 router.delete("/:id",               authorize("assets", "delete"), ctrl.remove);
 

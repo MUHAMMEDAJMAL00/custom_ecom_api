@@ -68,10 +68,39 @@ function paymentMethodToMappingKey(paymentMethod) {
   return PAYMENT_KEY_MAP[(paymentMethod || "cash").toLowerCase()] || "payment_cash";
 }
 
+const round2 = (n) => Math.round((parseFloat(n) || 0) * 100) / 100;
+
+/**
+ * Rounds every line to paise. A rounding gap of up to 5 paise is absorbed by the largest
+ * line on the lighter side so the entry still balances; bigger gaps are left to fail.
+ */
+function balanceLines(lines) {
+  const out = lines
+    .map((l) => ({ ...l, debit: round2(l.debit), credit: round2(l.credit) }))
+    .filter((l) => l.debit > 0 || l.credit > 0);
+  const debit = out.reduce((s, l) => s + l.debit, 0);
+  const credit = out.reduce((s, l) => s + l.credit, 0);
+  const gap = round2(debit - credit);
+  if (gap !== 0 && Math.abs(gap) <= 0.05) {
+    const side = gap > 0 ? "credit" : "debit";
+    const target = out.filter((l) => l[side] > 0).sort((a, b) => b[side] - a[side])[0];
+    if (target) target[side] = round2(target[side] + Math.abs(gap));
+  }
+  return out;
+}
+
+/** True when this branch has a chart of accounts (the Accounting module was set up). */
+async function hasChartOfAccounts(storeId, t) {
+  return (await LedgerAccount.count({ where: { store_id: storeId }, transaction: t })) > 0;
+}
+
 async function postNamedJE(
   { store_id, reference_type, reference_id, date, description, namedLines, user_id },
   t,
 ) {
+  // Shops without the Accounting module have no chart of accounts: trade goes on,
+  // nothing is posted. A shop that has accounts but is missing one still fails loudly.
+  if (!(await hasChartOfAccounts(store_id, t))) return null;
   try {
     const resolvedLines = await Promise.all(
       namedLines.map(async (l) => {
@@ -83,14 +112,26 @@ async function postNamedJE(
     );
 
     const accounts = await Promise.all(
-      resolvedLines.map((l) => jeSvc.findAccountByName(store_id, l.name, t)),
+      resolvedLines.map(async (l) => {
+        try {
+          return await jeSvc.findAccountByName(store_id, l.name, t);
+        } catch (err) {
+          // Shops created before Seller Payable existed still have Default Creditor.
+          // Never block a sale/payout because of one missing default account.
+          if (l.mappingKey === "seller_payable") {
+            const fallback = await getMappingName(store_id, "default_creditor", "Default Creditor");
+            return jeSvc.findAccountByName(store_id, fallback, t);
+          }
+          throw err;
+        }
+      }),
     );
 
-    const lines = resolvedLines.map((l, i) => ({
+    const lines = balanceLines(resolvedLines.map((l, i) => ({
       ledger_account_id: accounts[i].id,
-      debit:  parseFloat(l.debit  || 0),
-      credit: parseFloat(l.credit || 0),
-    }));
+      debit:  l.debit,
+      credit: l.credit,
+    })));
 
     await jeSvc.postJournalEntry(
       {
@@ -136,5 +177,7 @@ module.exports = {
   getPaymentAccName,
   paymentMethodToMappingKey,
   postNamedJE,
+  balanceLines,
+  hasChartOfAccounts,
   clearMappingCache,
 };
