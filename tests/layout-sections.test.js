@@ -15,7 +15,7 @@ let platformToken;
 const wizard = (slug, layout) => ({
   profile: { name: `${slug} shop`, slug, email: `${slug}@example.com` },
   design: { layout_template: layout },
-  modules: ["catalog", "home_sections", "website", "newsletter"],
+  modules: ["catalog", "home_sections", "website", "home_banners", "newsletter"],
   owner: { name: "Owner", email: `owner-${slug}@example.com`, mode: "password", password: `owner-${slug}-pass` },
   route: {},
 });
@@ -87,6 +87,71 @@ test("one shop's section edits, items and switches never reach another shop", as
 
   // A's token cannot edit B's sections
   assert.equal((await api("PUT", "/home-sections/announcement", { tenant: b.slug, token: a.token, body: { title: "x" } })).status, 401);
+});
+
+test("two Home & Living shops get separate demo catalogues", async () => {
+  const second = await api("POST", "/platform/tenants", {
+    token: platformToken,
+    body: wizard("lay-home-living-2", "home-living"),
+  });
+  assert.equal(second.status, 201, JSON.stringify(second.body));
+  const slug = "lay-home-living-2";
+  const login = await api("POST", "/auth/login", {
+    tenant: slug,
+    body: { username: `owner-${slug}`, password: `owner-${slug}-pass` },
+  });
+  assert.equal(login.status, 200, JSON.stringify(login.body));
+
+  const a = shops["home-living"];
+  const b = { slug, token: login.body.data.token };
+  const publicProducts = async (tenant) =>
+    (await api("GET", "/storefront/products?limit=50", { tenant })).body.data;
+  const publicBanners = async (tenant) =>
+    (await api("GET", "/storefront/banners", { tenant })).body.data;
+  const publicBrands = async (tenant) =>
+    (await api("GET", "/storefront/brands", { tenant })).body.data;
+  const flatten = (list) => list.flatMap((c) => [c, ...flatten(c.children || [])]);
+
+  const productsA = await publicProducts(a.slug);
+  const productsB = await publicProducts(b.slug);
+  assert.equal(productsA.length, 20);
+  assert.equal(productsB.length, 20);
+  const productIdsB = new Set(productsB.map((p) => p.id));
+  assert.ok(productsA.every((p) => !productIdsB.has(p.id)), "product ids are separate");
+
+  const categoriesA = flatten((await api("GET", "/storefront/categories", { tenant: a.slug })).body.data);
+  const categoriesB = flatten((await api("GET", "/storefront/categories", { tenant: b.slug })).body.data);
+  const categoryIdsB = new Set(categoriesB.map((c) => c.id));
+  assert.ok(categoriesA.every((c) => !categoryIdsB.has(c.id)), "category ids are separate");
+
+  const brandsA = await publicBrands(a.slug);
+  const brandsB = await publicBrands(b.slug);
+  const brandIdsB = new Set(brandsB.map((x) => x.id));
+  assert.ok(brandsA.every((x) => !brandIdsB.has(x.id)), "brand ids are separate");
+
+  const bannersA = await publicBanners(a.slug);
+  const bannersB = await publicBanners(b.slug);
+  const bannerIdsB = new Set(bannersB.map((x) => x.id));
+  assert.ok(bannersA.every((x) => !bannerIdsB.has(x.id)), "banner ids are separate");
+
+  // Editing shop A's banner and product must never change shop B.
+  const editBanner = await api("PUT", `/banners/${bannersA[0].id}`, {
+    tenant: a.slug,
+    token: a.token,
+    body: { title: "ONLY-SHOP-A-BANNER" },
+  });
+  assert.equal(editBanner.status, 200, JSON.stringify(editBanner.body));
+  assert.equal((await publicBanners(b.slug))[0].title, bannersB[0].title);
+
+  const adminProductsA = (await api("GET", "/products?limit=50", { tenant: a.slug, token: a.token })).body.data;
+  const editProduct = await api("PUT", `/products/${adminProductsA[0].id}`, {
+    tenant: a.slug,
+    token: a.token,
+    body: { name: "ONLY-SHOP-A-PRODUCT" },
+  });
+  assert.equal(editProduct.status, 200, JSON.stringify(editProduct.body));
+  const productsBAfter = await publicProducts(b.slug);
+  assert.ok(!productsBAfter.some((p) => p.name === "ONLY-SHOP-A-PRODUCT"), "B keeps its own product name");
 });
 
 test("every footer info page opens: the shop's own text, else the starter text", async () => {

@@ -3,6 +3,8 @@
 const { Category, Banner } = require("../../../database/index");
 const settingsService = require("../../settings/settings.service");
 const { ensureTemplateSections } = require("../../homeSections/homeSections.service");
+const { DEFAULT_THEME } = require("../../settings/theme");
+const { seedHomeLivingDemo, HOME_LIVING_DEMO_THEME } = require("./homeLivingDemo.service");
 
 // Starter content for a new shop (task1.md §11 step 11): the template's home
 // sections, one category, one hero banner, and legal page text. Safe to run again:
@@ -35,8 +37,29 @@ function defaultPages(shopName, email, phone) {
   };
 }
 
+async function seedLegalPages(tenant) {
+  const legal = await settingsService.getSetting(tenant.id, "legal");
+  if (!Object.keys(legal).length) await settingsService.putSetting(tenant.id, "legal", legalPages(tenant.name, tenant.email));
+}
+
+/** The Home & Living demo palette is used when the shop still has the platform default. */
+async function applyHomeLivingTheme(tenantId) {
+  const current = await settingsService.getSetting(tenantId, "theme");
+  const untouched = Object.keys(DEFAULT_THEME).every((key) => current[key] === DEFAULT_THEME[key]);
+  if (untouched) await settingsService.putSetting(tenantId, "theme", HOME_LIVING_DEMO_THEME);
+}
+
 async function seedStarterContent(tenant) {
   await ensureTemplateSections(tenant.id, tenant.layout_template);
+
+  // Home & Living shops get the same kind of starter catalogue as the Nesta demo:
+  // departments, brands, products, hero banners and stock, so the home page is complete.
+  if (tenant.layout_template === "home-living") {
+    await applyHomeLivingTheme(tenant.id);
+    await seedHomeLivingDemo(tenant);
+    await seedLegalPages(tenant);
+    return;
+  }
 
   const [category] = await Category.findOrCreate({
     where: { tenant_id: tenant.id, slug: STARTER_CATEGORY.slug },
@@ -56,8 +79,7 @@ async function seedStarterContent(tenant) {
     });
   }
 
-  const legal = await settingsService.getSetting(tenant.id, "legal");
-  if (!Object.keys(legal).length) await settingsService.putSetting(tenant.id, "legal", legalPages(tenant.name, tenant.email));
+  await seedLegalPages(tenant);
 }
 
 module.exports = { seedStarterContent, defaultPages };
