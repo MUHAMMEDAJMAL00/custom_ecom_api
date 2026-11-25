@@ -1,5 +1,14 @@
 "use strict";
 
+async function safeAddIndex(queryInterface, table, fields, options) {
+  try {
+    await queryInterface.addIndex(table, fields, options);
+  } catch (err) {
+    // MySQL already creates an index for foreign keys using the same default name.
+    if (!/Duplicate key name/i.test(err.message || "")) throw err;
+  }
+}
+
 // Platform tables (task1.md §9.1)
 module.exports = {
   up: async (queryInterface, Sequelize) => {
@@ -29,7 +38,7 @@ module.exports = {
       used_at         : { type: Sequelize.DATE },
       created_at      : { type: Sequelize.DATE, allowNull: false, defaultValue: Sequelize.NOW },
     });
-    await queryInterface.addIndex("platform_refresh_tokens", ["platform_user_id"]);
+    await safeAddIndex(queryInterface, "platform_refresh_tokens", ["platform_user_id"]);
 
     await queryInterface.createTable("tenants", {
       id              : { type: Sequelize.INTEGER, primaryKey: true, autoIncrement: true, allowNull: false },
@@ -53,7 +62,7 @@ module.exports = {
       created_by      : { type: Sequelize.INTEGER, references: { model: "platform_users", key: "id" }, onDelete: "SET NULL" },
       ...timestamps,
     });
-    await queryInterface.addIndex("tenants", ["status"]);
+    await safeAddIndex(queryInterface, "tenants", ["status"]);
 
     await queryInterface.createTable("tenant_domains", {
       id          : { type: Sequelize.INTEGER, primaryKey: true, autoIncrement: true, allowNull: false },
@@ -66,7 +75,7 @@ module.exports = {
       ssl_status  : { type: Sequelize.STRING(20), allowNull: false, defaultValue: "none" },
       ...timestamps,
     });
-    await queryInterface.addIndex("tenant_domains", ["tenant_id"]);
+    await safeAddIndex(queryInterface, "tenant_domains", ["tenant_id"]);
 
     await queryInterface.createTable("modules", {
       key               : { type: Sequelize.STRING(50), primaryKey: true, allowNull: false },
@@ -111,7 +120,7 @@ module.exports = {
       started_at  : { type: Sequelize.DATE, allowNull: false },
       finished_at : { type: Sequelize.DATE },
     });
-    await queryInterface.addIndex("provisioning_runs", ["tenant_id"]);
+    await safeAddIndex(queryInterface, "provisioning_runs", ["tenant_id"]);
 
     await queryInterface.createTable("platform_audit_logs", {
       id              : { type: Sequelize.INTEGER, primaryKey: true, autoIncrement: true, allowNull: false },
@@ -126,9 +135,9 @@ module.exports = {
       user_agent      : { type: Sequelize.STRING(255) },
       created_at      : { type: Sequelize.DATE, allowNull: false, defaultValue: Sequelize.NOW },
     });
-    await queryInterface.addIndex("platform_audit_logs", ["tenant_id"]);
-    await queryInterface.addIndex("platform_audit_logs", ["action"]);
-    await queryInterface.addIndex("platform_audit_logs", ["created_at"]);
+    await safeAddIndex(queryInterface, "platform_audit_logs", ["tenant_id"]);
+    await safeAddIndex(queryInterface, "platform_audit_logs", ["action"]);
+    await safeAddIndex(queryInterface, "platform_audit_logs", ["created_at"]);
   },
 
   down: async (queryInterface) => {

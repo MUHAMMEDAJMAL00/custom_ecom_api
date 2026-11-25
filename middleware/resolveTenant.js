@@ -9,6 +9,7 @@ const { runWithTenant } = require("../utils/tenantContext");
 // Finds the tenant for a request before any tenant data is touched (task1.md §7.2).
 // Production: from the Host header, via verified tenant_domains rows only.
 // Development/test: X-Tenant header or ?tenant=<slug> may pick the tenant instead.
+// Production: the same, but only on the shared admin hosts listed in ADMIN_HOSTS.
 // The only place that knows how a tenant is located, so a database-per-tenant
 // option can be added here later without touching the modules.
 
@@ -80,7 +81,9 @@ function forgetTenant(tenantId) {
 /** The tenant row for a request (no status check), or null. */
 async function findTenantForRequest(req) {
   let tenantId = null;
-  const picked = env.platform.allowTenantHeader && (req.headers["x-tenant"] || req.query.tenant);
+  // Shared admin host: one address manages every shop, so the shop comes from the request
+  const canPick = env.platform.allowTenantHeader || env.platform.adminHosts.includes(hostOf(req));
+  const picked = canPick && (req.headers["x-tenant"] || req.query.tenant);
   if (picked) tenantId = await tenantIdForSlug(picked);
   else tenantId = await tenantIdForHost(hostOf(req));
   return tenantId ? loadTenant(tenantId) : null;

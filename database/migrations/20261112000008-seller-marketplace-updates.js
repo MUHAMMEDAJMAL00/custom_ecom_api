@@ -1,5 +1,14 @@
 "use strict";
 
+async function safeAddIndex(queryInterface, table, fields, options) {
+  try {
+    await queryInterface.addIndex(table, fields, options);
+  } catch (err) {
+    // MySQL already creates an index for foreign keys using the same default name.
+    if (!/Duplicate key name/i.test(err.message || "")) throw err;
+  }
+}
+
 // Multi-seller updates ported from MySkin (20240137, 20240138 and the seller lockout columns):
 //  - sellers: sign-in lockout, and bank/UPI changes waiting for admin approval
 //  - seller_clawbacks: earnings to recover when goods come back after a payout
@@ -7,7 +16,7 @@
 
 const addIndexIfMissing = async (queryInterface, table, fields, name) => {
   const indexes = await queryInterface.showIndex(table);
-  if (!indexes.some((i) => i.name === name)) await queryInterface.addIndex(table, fields, { name });
+  if (!indexes.some((i) => i.name === name)) await safeAddIndex(queryInterface, table, fields, { name });
 };
 
 module.exports = {
@@ -51,7 +60,7 @@ module.exports = {
         created_at: { type: Sequelize.DATE, allowNull: false },
         updated_at: { type: Sequelize.DATE, allowNull: false },
       });
-      await queryInterface.addIndex("seller_clawbacks", ["tenant_id", "seller_id", "payout_id"]);
+      await safeAddIndex(queryInterface, "seller_clawbacks", ["tenant_id", "seller_id", "payout_id"]);
       await addIndexIfMissing(queryInterface, "seller_clawbacks", ["sale_item_id"], "idx_seller_clawbacks_sale_item");
     }
 

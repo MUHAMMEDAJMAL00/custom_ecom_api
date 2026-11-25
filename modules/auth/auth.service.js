@@ -2,7 +2,7 @@
 
 const bcrypt = require("bcrypt");
 const { Op } = require("sequelize");
-const { User, Role, Store, UserStoreAssign, RefreshToken, sequelize } = require("../../database/index");
+const { User, Role, Store, UserStoreAssign, RefreshToken, TenantDomain, sequelize } = require("../../database/index");
 const env = require("../../config/env");
 const { AUDIENCES } = require("../../config/constants");
 const { signToken, passwordVersion } = require("../../utils/tokens");
@@ -67,7 +67,17 @@ async function issueRefreshToken(tenantId, userId, transaction) {
 /** The user object returned by login and /me. */
 async function profile(tenant, user) {
   const modules = await enabledModules(tenant.id);
-  const [permissions, stores] = await Promise.all([sessionPermissions(tenant.id, user, modules), getUserStores(tenant.id, user.id)]);
+  const [permissions, stores, primaryDomain] = await Promise.all([
+    sessionPermissions(tenant.id, user, modules),
+    getUserStores(tenant.id, user.id),
+    // The shop's public address (Domains screen), so "View website" links open the real storefront
+    TenantDomain.findOne({
+      where: { tenant_id: tenant.id, verified_at: { [Op.ne]: null } },
+      order: [["is_primary", "DESC"], ["id", "ASC"]],
+      attributes: ["domain"],
+      raw: true,
+    }),
+  ]);
   const primaryStore = stores.find((s) => s.is_primary) || stores[0] || null;
   return {
     user: {
@@ -86,7 +96,11 @@ async function profile(tenant, user) {
       permissions,
       stores,
     },
-    tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug, logo_url: tenant.logo_url, currency: tenant.currency, layout_template: resolveLayout(tenant.layout_template) },
+    tenant: {
+      id: tenant.id, name: tenant.name, slug: tenant.slug, logo_url: tenant.logo_url, currency: tenant.currency,
+      layout_template: resolveLayout(tenant.layout_template),
+      primary_domain: primaryDomain ? primaryDomain.domain : null,
+    },
     modules: [...modules],
   };
 }

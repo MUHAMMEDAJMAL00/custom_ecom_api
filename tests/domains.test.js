@@ -1,0 +1,182 @@
+"use strict";
+
+// Shop addresses: one subdomain (e.g. electronics.<root>) can move between shops.
+// Delete frees a shop's domains; subdomains can be added, renamed and removed.
+// Run: npm test
+
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { DEFAULT_KEYS } = require("../modules/platform/modules/catalogue");
+const { start, stop, api, db, PLATFORM_OWNER } = require("./helpers");
+
+let token;
+const ids = {};
+
+const wizard = (slug, route = {}) => ({
+  profile: { name: `${slug} shop`, slug, email: `${slug}@example.com` },
+  design: { layout_template: "classic", theme: { primary: "#123456" } },
+  modules: [...DEFAULT_KEYS],
+  owner: { name: "Owner", email: `${slug}-owner@example.com`, mode: "invite" },
+  route,
+});
+
+const createShop = async (slug, route) => {
+  const res = await api("POST", "/platform/tenants", { token, body: wizard(slug, route) });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  ids[slug] = res.body.data.tenant.id;
+  return res;
+};
+
+const domainsOf = async (slug) => (await api("GET", `/platform/tenants/${ids[slug]}/domains`, { token })).body.data;
+
+// Which shop a Host header opens (production lookup: verified tenant_domains only)
+const shopForHost = async (host) => {
+  const { findTenantForRequest, forgetTenant } = require("../middleware/resolveTenant");
+  forgetTenant();
+  const tenant = await findTenantForRequest({ headers: { host }, query: {} });
+  return tenant ? tenant.slug : null;
+};
+
+before(async () => {
+  await start();
+  token = (await api("POST", "/platform/auth/login", { body: PLATFORM_OWNER })).body.data.token;
+});
+after(stop);
+
+test("a shop can be created on a chosen subdomain", async () => {
+  await createShop("voltix", { subdomain: "electronics" });
+  assert.equal(await shopForHost("electronics.platform.test"), "voltix");
+  const taken = await api("POST", "/platform/tenants", { token, body: wizard("other", { subdomain: "electronics" }) });
+  assert.equal(taken.status, 409, "a live shop's subdomain cannot be reused");
+});
+
+test("subdomains can be added, renamed and removed; the primary stays", async () => {
+  const added = await api("POST", `/platform/tenants/${ids.voltix}/domains`, { token, body: { domain: "voltix.platform.test" } });
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  assert.equal(added.body.data.type, "subdomain");
+  assert.ok(added.body.data.verified_at, "platform subdomains need no TXT check");
+  assert.equal(await shopForHost("voltix.platform.test"), "voltix");
+
+  const bad = await api("POST", `/platform/tenants/${ids.voltix}/domains`, { token, body: { domain: "admin.platform.test" } });
+  assert.equal(bad.status, 400, "reserved names are refused");
+
+  const primary = (await domainsOf("voltix")).find((d) => d.is_primary);
+  assert.equal(primary.domain, "electronics.platform.test");
+  const blocked = await api("DELETE", `/platform/tenants/${ids.voltix}/domains/${primary.id}`, { token });
+  assert.equal(blocked.status, 409, "the primary cannot be removed");
+
+  // Rename the extra subdomain, then remove it
+  const renamed = await api("PATCH", `/platform/tenants/${ids.voltix}/domains/${added.body.data.id}`, { token, body: { subdomain: "voltix-shop" } });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assert.equal(renamed.body.data.domain, "voltix-shop.platform.test");
+  assert.equal(await shopForHost("voltix.platform.test"), null, "the old name stops working at once");
+  assert.equal(await shopForHost("voltix-shop.platform.test"), "voltix");
+
+  const removed = await api("DELETE", `/platform/tenants/${ids.voltix}/domains/${added.body.data.id}`, { token });
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(await shopForHost("voltix-shop.platform.test"), null);
+});
+
+test("renaming moves the one subdomain to another shop", async () => {
+  await createShop("nesta");
+  const nestaSub = (await domainsOf("nesta")).find((d) => d.type === "subdomain");
+  const clash = await api("PATCH", `/platform/tenants/${ids.nesta}/domains/${nestaSub.id}`, { token, body: { subdomain: "electronics" } });
+  assert.equal(clash.status, 409, "cannot take a name a live shop uses");
+
+  // Free it from voltix, then give it to nesta
+  const voltixPrimary = (await domainsOf("voltix")).find((d) => d.is_primary);
+  const freed = await api("PATCH", `/platform/tenants/${ids.voltix}/domains/${voltixPrimary.id}`, { token, body: { subdomain: "voltix" } });
+  assert.equal(freed.status, 200, JSON.stringify(freed.body));
+  const moved = await api("PATCH", `/platform/tenants/${ids.nesta}/domains/${nestaSub.id}`, { token, body: { subdomain: "electronics.platform.test" } });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(await shopForHost("electronics.platform.test"), "nesta");
+  assert.equal(await shopForHost("voltix.platform.test"), "voltix");
+});
+
+test("deleting a shop frees its domains for a new shop", async () => {
+  const del = await api("DELETE", `/platform/tenants/${ids.nesta}`, { token, body: { confirm_slug: "nesta" } });
+  assert.equal(del.status, 200, JSON.stringify(del.body));
+  assert.equal(await db.TenantDomain.count({ where: { tenant_id: ids.nesta } }), 0);
+  assert.equal(await shopForHost("electronics.platform.test"), null);
+
+  await createShop("freshbasket", { subdomain: "electronics" });
+  assert.equal(await shopForHost("electronics.platform.test"), "freshbasket");
+});
+
+test("a domain still held by an old deleted shop is released, not a failure", async () => {
+  // Shops deleted before this fix kept their rows: simulate one
+  await createShop("legacy");
+  await db.Tenant.update({ status: "deleted", deleted_at: new Date() }, { where: { id: ids.legacy } });
+  assert.equal(await db.TenantDomain.count({ where: { tenant_id: ids.legacy } }), 1);
+
+  await createShop("lumiere", { subdomain: "legacy" });
+  assert.equal(await shopForHost("legacy.platform.test"), "lumiere");
+
+  // Same through the Domains screen
+  await createShop("oldshop");
+  await db.Tenant.update({ status: "deleted", deleted_at: new Date() }, { where: { id: ids.oldshop } });
+  const add = await api("POST", `/platform/tenants/${ids.lumiere}/domains`, { token, body: { domain: "oldshop.platform.test" } });
+  assert.equal(add.status, 201, JSON.stringify(add.body));
+  assert.equal(await shopForHost("oldshop.platform.test"), "lumiere");
+});
+
+test("production: only ADMIN_HOSTS may pick the shop by slug", async () => {
+  const env = require("../config/env");
+  const { findTenantForRequest, forgetTenant } = require("../middleware/resolveTenant");
+  const saved = { allow: env.platform.allowTenantHeader, hosts: env.platform.adminHosts };
+  env.platform.allowTenantHeader = false; // as in production
+  env.platform.adminHosts = ["admin.platform.test"];
+  try {
+    forgetTenant();
+    const pick = async (host, slug) => (await findTenantForRequest({ headers: { host, "x-tenant": slug }, query: {} }))?.slug ?? null;
+    assert.equal(await pick("admin.platform.test", "lumiere"), "lumiere", "admin host follows X-Tenant");
+    assert.equal(await pick("admin.platform.test:443", "voltix"), "voltix");
+    const viaQuery = await findTenantForRequest({ headers: { host: "admin.platform.test" }, query: { tenant: "freshbasket" } });
+    assert.equal(viaQuery.slug, "freshbasket", "admin host follows ?tenant=");
+    assert.equal(await pick("electronics.platform.test", "voltix"), "freshbasket", "a shop's own domain ignores X-Tenant");
+    assert.equal(await pick("unknown.platform.test", "voltix"), null, "other hosts cannot pick a shop");
+  } finally {
+    env.platform.allowTenantHeader = saved.allow;
+    env.platform.adminHosts = saved.hosts;
+    forgetTenant();
+  }
+});
+
+test("a staff token only works for its own shop, even on the admin host", async () => {
+  const env = require("../config/env");
+  const saved = { allow: env.platform.allowTenantHeader, hosts: env.platform.adminHosts };
+  // Give lumiere an owner with a known password, then try its token against freshbasket
+  const owner = await db.User.findOne({ where: { tenant_id: ids.lumiere } });
+  const bcrypt = require("bcrypt");
+  await owner.update({ password_hash: await bcrypt.hash("lumiere-pass-123", 4), is_active: 1, password_changed_at: null });
+  env.platform.allowTenantHeader = false;
+  env.platform.adminHosts = ["127.0.0.1"]; // the test server's host acts as the admin host
+  try {
+    const login = await api("POST", "/auth/login", { tenant: "lumiere", body: { username: owner.username, password: "lumiere-pass-123" } });
+    assert.equal(login.status, 200, JSON.stringify(login.body));
+    // The session carries the shop's real address for "View website" links
+    assert.equal(login.body.data.tenant.primary_domain, "legacy.platform.test");
+    const own = await api("GET", "/auth/me", { tenant: "lumiere", token: login.body.data.token });
+    assert.equal(own.status, 200);
+    assert.equal(own.body.data.tenant.primary_domain, "legacy.platform.test");
+    const other = await api("GET", "/auth/me", { tenant: "freshbasket", token: login.body.data.token });
+    assert.equal(other.status, 401, "token of one shop is refused by another");
+  } finally {
+    env.platform.allowTenantHeader = saved.allow;
+    env.platform.adminHosts = saved.hosts;
+  }
+});
+
+test("custom domains keep their rules", async () => {
+  const add = await api("POST", `/platform/tenants/${ids.lumiere}/domains`, { token, body: { domain: "shop.lumiere-client.com" } });
+  assert.equal(add.status, 201);
+  assert.equal(add.body.data.type, "custom");
+  assert.ok(!add.body.data.verified_at, "custom domains start unverified");
+  assert.equal(await shopForHost("shop.lumiere-client.com"), null, "unverified custom domains do not resolve");
+  const rename = await api("PATCH", `/platform/tenants/${ids.lumiere}/domains/${add.body.data.id}`, { token, body: { subdomain: "x-y-z" } });
+  assert.equal(rename.status, 409, "only subdomains can be renamed");
+  const both = await api("PATCH", `/platform/tenants/${ids.lumiere}/domains/${add.body.data.id}`, { token, body: { subdomain: "abc", is_primary: true } });
+  assert.equal(both.status, 400);
+  const root = await api("POST", `/platform/tenants/${ids.lumiere}/domains`, { token, body: { domain: "platform.test" } });
+  assert.equal(root.status, 400);
+});

@@ -75,7 +75,11 @@ const suspend = Joi.object({ reason: Joi.string().trim().min(10).max(500).requir
 const remove = Joi.object({ confirm_slug: Joi.string().trim().required() });
 const setModules = Joi.object({ modules: Joi.array().items(Joi.string().trim().max(50)).max(100).required() });
 const addDomain = Joi.object({ domain: Joi.string().trim().max(253).required() });
-const updateDomain = Joi.object({ is_primary: Joi.boolean().valid(true).required() });
+// Either make the domain primary, or rename a platform subdomain ("voltix" or "voltix.<root>")
+const updateDomain = Joi.object({
+  is_primary: Joi.boolean().valid(true),
+  subdomain: Joi.string().trim().lowercase().max(253),
+}).xor("is_primary", "subdomain");
 
 // Shop roles from the shop edit screen (same name rule as the shop's own roles screen)
 const roleName = Joi.string().trim().pattern(/^[a-z0-9_ -]+$/i).min(2).max(50)

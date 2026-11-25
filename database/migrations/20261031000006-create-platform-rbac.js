@@ -1,5 +1,14 @@
 "use strict";
 
+async function safeAddIndex(queryInterface, table, fields, options) {
+  try {
+    await queryInterface.addIndex(table, fields, options);
+  } catch (err) {
+    // MySQL already creates an index for foreign keys using the same default name.
+    if (!/Duplicate key name/i.test(err.message || "")) throw err;
+  }
+}
+
 // Dynamic platform RBAC: custom Super Admin roles, permissions and role links.
 // Existing platform_users.role strings are mapped after the catalogue seeder runs.
 
@@ -20,7 +29,7 @@ module.exports = {
       action: { type: Sequelize.STRING(30), allowNull: false },
       description: { type: Sequelize.STRING(200), allowNull: true },
     });
-    await queryInterface.addIndex("platform_permissions", ["module", "action"], {
+    await safeAddIndex(queryInterface, "platform_permissions", ["module", "action"], {
       unique: true,
       name: "platform_permissions_module_action_unique",
     });
@@ -40,7 +49,7 @@ module.exports = {
         onDelete: "CASCADE",
       },
     });
-    await queryInterface.addIndex("platform_role_permissions", ["role_id", "permission_id"], {
+    await safeAddIndex(queryInterface, "platform_role_permissions", ["role_id", "permission_id"], {
       unique: true,
       name: "platform_role_permissions_unique",
     });
@@ -51,7 +60,7 @@ module.exports = {
       references: { model: "platform_roles", key: "id" },
       onDelete: "SET NULL",
     });
-    await queryInterface.addIndex("platform_users", ["platform_role_id"]);
+    await safeAddIndex(queryInterface, "platform_users", ["platform_role_id"]);
   },
 
   async down(queryInterface) {

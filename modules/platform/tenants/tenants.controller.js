@@ -91,7 +91,11 @@ const verifyDomain = asyncHandler(async (req, res) => {
 });
 
 const updateDomain = asyncHandler(async (req, res) => {
-  res.json({ success: true, message: "Primary domain changed", data: await service.makePrimary(id(req), parseInt(req.params.domainId, 10), req) });
+  const domainId = parseInt(req.params.domainId, 10);
+  if (req.body.subdomain !== undefined) {
+    return res.json({ success: true, message: "Subdomain changed", data: await service.changeSubdomain(id(req), domainId, req.body.subdomain, req) });
+  }
+  res.json({ success: true, message: "Primary domain changed", data: await service.makePrimary(id(req), domainId, req) });
 });
 
 const removeDomain = asyncHandler(async (req, res) => {

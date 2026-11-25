@@ -1,5 +1,14 @@
 "use strict";
 
+async function safeAddIndex(queryInterface, table, fields, options) {
+  try {
+    await queryInterface.addIndex(table, fields, options);
+  } catch (err) {
+    // MySQL already creates an index for foreign keys using the same default name.
+    if (!/Duplicate key name/i.test(err.message || "")) throw err;
+  }
+}
+
 // Reports must follow the ledger, not just the display status. Pending COD orders
 // have no journal/ledger yet; delivery flips this on. Backfill existing rows from
 // the old posting rules and from sale journal entries.

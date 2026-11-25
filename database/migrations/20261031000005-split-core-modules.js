@@ -1,5 +1,14 @@
 "use strict";
 
+async function safeAddIndex(queryInterface, table, fields, options) {
+  try {
+    await queryInterface.addIndex(table, fields, options);
+  } catch (err) {
+    // MySQL already creates an index for foreign keys using the same default name.
+    if (!/Duplicate key name/i.test(err.message || "")) throw err;
+  }
+}
+
 // Core modules became switchable, one module per admin screen (catalogue.js). Shops that
 // exist today keep exactly what they had: the former core modules and the new modules
 // split out of them are switched on. Rows that already exist are left as they are.

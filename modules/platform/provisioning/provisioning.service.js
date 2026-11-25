@@ -30,6 +30,7 @@ const { seedBranchAccounts } = require("../../accounting/chartOfAccounts.seed");
 const { seedStarterContent } = require("./starter.service");
 const { ensureTemplateSections } = require("../../homeSections/homeSections.service");
 const mail = require("../../../services/mail.service");
+const { releaseIfHeldByDeletedShop } = require("../tenants/domain-rules");
 
 // Creates a complete shop from the Create Tenant wizard (task1.md §11, screen 04).
 // Replaces MySkin's seeders. The tenant row is created first (status provisioning) so a
@@ -134,7 +135,12 @@ async function createTenant(payload, req) {
     if (customDomain === env.platform.rootDomain || customDomain.endsWith(`.${env.platform.rootDomain}`)) {
       throw new AppError("A custom domain cannot be under the platform domain; use the subdomain field.", 400);
     }
-    if (await TenantDomain.findOne({ where: { domain: customDomain }, attributes: ["id"] })) {
+    const holder = await TenantDomain.findOne({
+      where: { domain: customDomain },
+      include: [{ model: Tenant, where: { status: { [Op.ne]: TENANT_STATUS.DELETED } }, required: true, attributes: ["id"] }],
+      attributes: ["id"],
+    });
+    if (holder) {
       throw new AppError(`Domain ${customDomain} is already connected to another shop.`, 409, "domain_unavailable");
     }
   }
@@ -300,6 +306,12 @@ async function runProvisioning(tenant, payload, { ownerPassword, req }) {
       // Step: domains
       current = "domains";
       failpoint(current);
+      // Rows left by shops deleted before domains were freed on delete
+      for (const host of [subdomainHost(payload.route.subdomain), payload.route.custom_domain].filter(Boolean)) {
+        if (!(await releaseIfHeldByDeletedShop(host, opts.transaction))) {
+          throw new AppError(`Domain ${host} is already connected to another shop.`, 409, "domain_unavailable");
+        }
+      }
       await TenantDomain.create({
         tenant_id: tenant.id,
         domain: subdomainHost(payload.route.subdomain),

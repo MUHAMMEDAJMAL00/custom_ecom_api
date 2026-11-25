@@ -64,6 +64,10 @@ module.exports = {
     rootDomain: process.env.PLATFORM_ROOT_DOMAIN.toLowerCase(),
     // Local development without subdomains: pick the tenant with X-Tenant / ?tenant=
     allowTenantHeader: !isProd,
+    // Hosts that serve the shared admin app for every shop (e.g. admin.yourplatform.com).
+    // On these hosts only, the shop comes from X-Tenant / ?tenant=; logins and tokens
+    // stay per shop, so this only chooses which shop's sign-in page and API answer.
+    adminHosts: (process.env.ADMIN_HOSTS || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
   },
 
   uploadsDir: path.join(__dirname, "../uploads"),

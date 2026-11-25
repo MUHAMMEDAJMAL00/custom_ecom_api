@@ -1,5 +1,14 @@
 "use strict";
 
+async function safeAddIndex(queryInterface, table, fields, options) {
+  try {
+    await queryInterface.addIndex(table, fields, options);
+  } catch (err) {
+    // MySQL already creates an index for foreign keys using the same default name.
+    if (!/Duplicate key name/i.test(err.message || "")) throw err;
+  }
+}
+
 // Categories, banners, home sections (MySkin website modules) and the chart of
 // accounts tables, all tenant-scoped (task1.md §5.4).
 module.exports = {
@@ -23,7 +32,7 @@ module.exports = {
       is_active  : { type: Sequelize.TINYINT, defaultValue: 1 },
       ...timestamps,
     });
-    await queryInterface.addIndex("categories", ["tenant_id", "slug"], { unique: true });
+    await safeAddIndex(queryInterface, "categories", ["tenant_id", "slug"], { unique: true });
 
     await queryInterface.createTable("banners", {
       id                : { type: Sequelize.INTEGER, primaryKey: true, autoIncrement: true, allowNull: false },
@@ -43,7 +52,7 @@ module.exports = {
       is_active         : { type: Sequelize.TINYINT, allowNull: false, defaultValue: 1 },
       ...timestamps,
     });
-    await queryInterface.addIndex("banners", ["tenant_id", "placement", "is_active", "sort_order"]);
+    await safeAddIndex(queryInterface, "banners", ["tenant_id", "placement", "is_active", "sort_order"]);
 
     await queryInterface.createTable("home_sections", {
       id         : { type: Sequelize.INTEGER, primaryKey: true, autoIncrement: true, allowNull: false },
@@ -62,7 +71,7 @@ module.exports = {
       is_active  : { type: Sequelize.TINYINT, allowNull: false, defaultValue: 1 },
       ...timestamps,
     });
-    await queryInterface.addIndex("home_sections", ["tenant_id", "section_key"], { unique: true });
+    await safeAddIndex(queryInterface, "home_sections", ["tenant_id", "section_key"], { unique: true });
 
     await queryInterface.createTable("home_section_items", {
       id         : { type: Sequelize.INTEGER, primaryKey: true, autoIncrement: true, allowNull: false },
@@ -82,7 +91,7 @@ module.exports = {
       is_active  : { type: Sequelize.TINYINT, allowNull: false, defaultValue: 1 },
       ...timestamps,
     });
-    await queryInterface.addIndex("home_section_items", ["tenant_id", "section_key", "is_active", "sort_order"]);
+    await safeAddIndex(queryInterface, "home_section_items", ["tenant_id", "section_key", "is_active", "sort_order"]);
 
     await queryInterface.createTable("account_categories", {
       id        : { type: Sequelize.INTEGER, primaryKey: true, autoIncrement: true, allowNull: false },
@@ -93,7 +102,7 @@ module.exports = {
       is_active : { type: Sequelize.TINYINT(1), defaultValue: 1 },
       ...timestamps,
     });
-    await queryInterface.addIndex("account_categories", ["tenant_id", "store_id", "name"], { unique: true });
+    await safeAddIndex(queryInterface, "account_categories", ["tenant_id", "store_id", "name"], { unique: true });
 
     await queryInterface.createTable("ledger_accounts", {
       id             : { type: Sequelize.INTEGER, primaryKey: true, autoIncrement: true, allowNull: false },
@@ -106,7 +115,7 @@ module.exports = {
       is_active      : { type: Sequelize.TINYINT(1), defaultValue: 1 },
       ...timestamps,
     });
-    await queryInterface.addIndex("ledger_accounts", ["tenant_id", "store_id", "name"], { unique: true });
+    await safeAddIndex(queryInterface, "ledger_accounts", ["tenant_id", "store_id", "name"], { unique: true });
 
     await queryInterface.createTable("ledger_account_mappings", {
       id               : { type: Sequelize.INTEGER, primaryKey: true, autoIncrement: true, allowNull: false },
@@ -116,8 +125,8 @@ module.exports = {
       ledger_account_id: { type: Sequelize.INTEGER, allowNull: false, references: { model: "ledger_accounts", key: "id" }, onDelete: "CASCADE" },
       ...timestamps,
     });
-    await queryInterface.addIndex("ledger_account_mappings", ["store_id", "mapping_key"], { unique: true });
-    await queryInterface.addIndex("ledger_account_mappings", ["tenant_id"]);
+    await safeAddIndex(queryInterface, "ledger_account_mappings", ["store_id", "mapping_key"], { unique: true });
+    await safeAddIndex(queryInterface, "ledger_account_mappings", ["tenant_id"]);
   },
 
   down: async (queryInterface) => {

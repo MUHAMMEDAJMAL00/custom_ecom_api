@@ -1,5 +1,14 @@
 "use strict";
 
+async function safeAddIndex(queryInterface, table, fields, options) {
+  try {
+    await queryInterface.addIndex(table, fields, options);
+  } catch (err) {
+    // MySQL already creates an index for foreign keys using the same default name.
+    if (!/Duplicate key name/i.test(err.message || "")) throw err;
+  }
+}
+
 // Every other MySkin business table (products, sales, purchases, inventory, accounting,
 // payroll, sellers, ...), each with tenant_id (task1.md §5.4). Generated as a static SQL
 // snapshot from the tenant-aware model definitions on 2026-10-31.

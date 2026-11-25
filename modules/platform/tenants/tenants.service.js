@@ -27,6 +27,7 @@ const settingsService = require("../../settings/settings.service");
 const audit = require("../audit/platform-audit.service");
 const { seedTenantAccounts } = require("../../accounting/chartOfAccounts.seed");
 const { ensureTemplateSections } = require("../../homeSections/homeSections.service");
+const { platformHost, isUnderPlatform, subdomainFormatProblem, releaseIfHeldByDeletedShop } = require("./domain-rules");
 
 const STATUSES = Object.values(TENANT_STATUS);
 
@@ -179,10 +180,19 @@ async function remove(id, confirmSlug, req) {
   const tenant = await getTenantOr404(id);
   if (tenant.status === TENANT_STATUS.DELETED) throw new AppError("Tenant is already deleted", 409);
   if (confirmSlug !== tenant.slug) throw new AppError("Type the shop's slug exactly to confirm deletion", 400);
-  await tenant.update({ status: TENANT_STATUS.DELETED, deleted_at: new Date() });
+  // Shop data stays for the purge window, but its addresses are freed at once so another
+  // shop can use them (e.g. the one subdomain that has DNS and SSL).
+  const domains = await TenantDomain.findAll({ where: { tenant_id: tenant.id }, attributes: ["domain"], raw: true });
+  await sequelize.transaction(async (transaction) => {
+    await tenant.update({ status: TENANT_STATUS.DELETED, deleted_at: new Date() }, { transaction });
+    await TenantDomain.destroy({ where: { tenant_id: tenant.id }, transaction });
+  });
   forgetTenant(tenant.id);
-  await audit.record(req, { action: "tenant.delete", tenantId: tenant.id, entityType: "tenant", entityId: tenant.id });
-  return { message: "Tenant deleted. Data is kept for 30 days." };
+  await audit.record(req, {
+    action: "tenant.delete", tenantId: tenant.id, entityType: "tenant", entityId: tenant.id,
+    oldValues: { domains: domains.map((d) => d.domain) },
+  });
+  return { message: "Tenant deleted. Its domains are free again; other data is kept for 30 days." };
 }
 
 // ─── Modules (entitlements) ──────────────────────────────────────────────────
@@ -289,16 +299,38 @@ async function listDomains(tenantId) {
   return TenantDomain.findAll({ where: { tenant_id: tenantId }, order: [["is_primary", "DESC"], ["id", "ASC"]] });
 }
 
+async function activeTenantOr404(tenantId) {
+  const tenant = await getTenantOr404(tenantId);
+  if (tenant.status === TENANT_STATUS.DELETED) throw new AppError("A deleted tenant cannot be changed", 409);
+  return tenant;
+}
+
+/** Label of a platform subdomain ("electronics" or "electronics.<root>"), validated. */
+function subdomainLabel(value) {
+  let label = String(value || "").trim().toLowerCase();
+  if (label.endsWith(`.${env.platform.rootDomain}`)) label = label.slice(0, -(env.platform.rootDomain.length + 1));
+  const problem = subdomainFormatProblem(label);
+  if (problem) throw new AppError(`Subdomain "${label}": ${problem}`, 400, "subdomain_invalid");
+  return label;
+}
+
 async function addDomain(tenantId, domain, req) {
-  await getTenantOr404(tenantId);
+  await activeTenantOr404(tenantId);
   const host = String(domain || "").trim().toLowerCase();
   if (!HOSTNAME.test(host)) throw new AppError("Enter a valid domain like shop.example.com", 400);
-  if (host === env.platform.rootDomain || host.endsWith(`.${env.platform.rootDomain}`)) {
-    throw new AppError("Subdomains of the platform are created with the tenant; add a custom domain here.", 400);
-  }
-  if (await TenantDomain.findOne({ where: { domain: host } })) throw new AppError("This domain is already connected to a shop.", 409);
-  const row = await TenantDomain.create({ tenant_id: tenantId, domain: host, type: "custom", verify_token: randomToken(16) });
-  await audit.record(req, { action: "tenant.domain.add", tenantId, entityType: "tenant_domain", entityId: row.id, newValues: { domain: host } });
+  if (host === env.platform.rootDomain) throw new AppError("The platform domain itself cannot belong to a shop.", 400);
+
+  // <name>.<root> is a platform subdomain: the platform owns its DNS, so no TXT check
+  const isSubdomain = isUnderPlatform(host);
+  const finalHost = isSubdomain ? platformHost(subdomainLabel(host)) : host;
+  if (!(await releaseIfHeldByDeletedShop(finalHost))) throw new AppError("This domain is already connected to a shop.", 409, "domain_unavailable");
+
+  const row = await TenantDomain.create(isSubdomain
+    ? { tenant_id: tenantId, domain: finalHost, type: "subdomain", verified_at: new Date() }
+    : { tenant_id: tenantId, domain: finalHost, type: "custom", verify_token: randomToken(16) });
+  forgetTenant(tenantId);
+  await audit.record(req, { action: "tenant.domain.add", tenantId, entityType: "tenant_domain", entityId: row.id, newValues: { domain: finalHost, type: row.type } });
+  if (isSubdomain) return { ...row.toJSON(), dns_instructions: [] };
   return {
     ...row.toJSON(),
     dns_instructions: [
@@ -332,6 +364,26 @@ async function verifyDomain(tenantId, domainId, req) {
   return row;
 }
 
+/** Renames a platform subdomain, e.g. electronics.<root> → voltix.<root>. Applies at once. */
+async function changeSubdomain(tenantId, domainId, subdomain, req) {
+  await activeTenantOr404(tenantId);
+  const row = await domainOr404(tenantId, domainId);
+  if (row.type !== "subdomain") throw new AppError("Only a platform subdomain can be renamed. Remove a custom domain and add the new one instead.", 409);
+  const host = platformHost(subdomainLabel(subdomain));
+  if (host === row.domain) return row;
+  const old = row.domain;
+  await sequelize.transaction(async (transaction) => {
+    if (!(await releaseIfHeldByDeletedShop(host, transaction))) {
+      throw new AppError(`${host} is already used by another shop.`, 409, "domain_unavailable");
+    }
+    // A new name needs its own certificate, so SSL starts again
+    await row.update({ domain: host, verified_at: row.verified_at || new Date(), ssl_status: "none" }, { transaction });
+  });
+  forgetTenant(tenantId);
+  await audit.record(req, { action: "tenant.domain.rename", tenantId, entityType: "tenant_domain", entityId: row.id, oldValues: { domain: old }, newValues: { domain: host } });
+  return row;
+}
+
 async function makePrimary(tenantId, domainId, req) {
   const row = await domainOr404(tenantId, domainId);
   if (!row.verified_at) throw new AppError("Verify the domain before making it primary", 409);
@@ -346,7 +398,7 @@ async function makePrimary(tenantId, domainId, req) {
 
 async function removeDomain(tenantId, domainId, req) {
   const row = await domainOr404(tenantId, domainId);
-  if (row.type === "subdomain") throw new AppError("The platform subdomain cannot be removed", 409);
+  // The primary is always verified, so keeping it means the shop always has a working address
   if (row.is_primary) throw new AppError("Make another domain primary before removing this one", 409);
   await row.destroy();
   forgetTenant(tenantId);
@@ -367,6 +419,7 @@ module.exports = {
   putSetting,
   listDomains,
   addDomain,
+  changeSubdomain,
   verifyDomain,
   makePrimary,
   removeDomain,
