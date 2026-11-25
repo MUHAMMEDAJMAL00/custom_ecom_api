@@ -90,6 +90,10 @@ const verifyDomain = asyncHandler(async (req, res) => {
   res.json({ success: true, message: "Domain verified", data: await service.verifyDomain(id(req), parseInt(req.params.domainId, 10), req) });
 });
 
+const layoutDemos = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await require("./layout-demos.service").layoutDemos() });
+});
+
 const updateDomain = asyncHandler(async (req, res) => {
   const domainId = parseInt(req.params.domainId, 10);
   if (req.body.subdomain !== undefined) {
@@ -160,6 +164,7 @@ module.exports = {
   putSetting,
   listDomains,
   addDomain,
+  layoutDemos,
   verifyDomain,
   updateDomain,
   removeDomain,

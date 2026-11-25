@@ -19,6 +19,8 @@ const canSuspend = can("tenants", "suspend");
 router.get("/", canRead, controller.list);
 router.post("/", canCreate, validate(schema.createTenant), controller.create);
 router.post("/check-slug", canCreate, validate(schema.checkSlug), controller.checkSlug);
+// Demo shop per layout for the full-screen storefront preview (before /:id)
+router.get("/layout-demos", canRead, controller.layoutDemos);
 
 router.get("/:id", canRead, controller.detail);
 router.patch("/:id", canUpdate, validate(schema.updateTenant), controller.update);

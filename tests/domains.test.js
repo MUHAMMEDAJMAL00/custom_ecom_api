@@ -167,6 +167,25 @@ test("a staff token only works for its own shop, even on the admin host", async 
   }
 });
 
+test("layout demos: one active shop per layout, configurable", async () => {
+  const res = await api("GET", "/platform/tenants/layout-demos", { token });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const byLayout = Object.fromEntries(res.body.data.map((r) => [r.layout, r]));
+  assert.ok(byLayout.electro && byLayout.fashion && byLayout.grocery, "every layout is listed");
+  assert.equal(byLayout.classic.slug, "voltix", "falls back to the oldest active shop with that layout");
+  assert.equal(byLayout.grocery.slug, null, "no shop uses grocery yet");
+
+  process.env.LAYOUT_DEMO_SHOPS = "classic:lumiere, grocery:nesta";
+  try {
+    const picked = Object.fromEntries((await api("GET", "/platform/tenants/layout-demos", { token })).body.data.map((r) => [r.layout, r.slug]));
+    assert.equal(picked.classic, "lumiere", "LAYOUT_DEMO_SHOPS wins");
+    assert.equal(picked.grocery, null, "a deleted shop is never used as a demo");
+  } finally {
+    delete process.env.LAYOUT_DEMO_SHOPS;
+  }
+  assert.equal((await api("GET", "/platform/tenants/layout-demos")).status, 401, "platform login required");
+});
+
 test("custom domains keep their rules", async () => {
   const add = await api("POST", `/platform/tenants/${ids.lumiere}/domains`, { token, body: { domain: "shop.lumiere-client.com" } });
   assert.equal(add.status, 201);
