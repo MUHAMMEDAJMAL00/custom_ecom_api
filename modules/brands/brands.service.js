@@ -72,7 +72,10 @@ const findActiveByIdOrSlug = async (idOrSlug) => {
 const getActiveBrands = async () => {
   const brands = await Brand.findAll({ where: { is_active: 1 }, order: [["sort_order", "ASC"], ["name", "ASC"]] });
   const counts = await productCounts(brands.map((b) => b.id));
-  return brands.map((b) => ({ ...b.toJSON(), product_count: counts[b.id] || 0 }));
+  return brands.map((b) => {
+    const { is_demo, ...plain } = b.toJSON();
+    return { ...plain, product_count: counts[b.id] || 0 };
+  });
 };
 
 const createBrand = async (data) => {
@@ -88,7 +91,7 @@ const updateBrand = async (id, data) => {
     data.slug = await uniqueSlug(data.slug || data.name || brand.name, brand.id);
   }
   await sequelize.transaction(async (t) => {
-    await brand.update(data, { transaction: t });
+    await brand.update({ ...data, is_demo: 0 }, { transaction: t });
     // Keep the mirrored text column on products in step with the brand name
     if (data.name) {
       await Product.update({ brand: data.name }, { where: { brand_id: brand.id }, transaction: t });

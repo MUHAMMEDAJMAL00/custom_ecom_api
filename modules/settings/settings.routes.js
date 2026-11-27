@@ -15,6 +15,7 @@ const asyncHandler = require("../../utils/asyncHandler");
 const auditLog = require("../auditLog/auditLog.service");
 const { ensureTemplateSections } = require("../homeSections/homeSections.service");
 const mail = require("../../services/mail.service");
+const { uploadTenantImage, uploadedUrl } = require("../../middleware/upload");
 
 // Tenant Admin settings (screens 12 and 17). Each URL maps to one tenant_settings key.
 
@@ -41,6 +42,62 @@ router.put("/theme", requireModule("website"), authorize("home_sections", "updat
   await auditLog.record(req, { module: "home_sections", action: "update_theme", newValues: { theme, layout_template: layout } });
   res.json({ success: true, message: "Theme saved", data: { theme, layout_template: layout } });
 }));
+
+// ─── Business profile (shop admin) ───────────────────────────────────────────
+const optionalText = (max) => Joi.string().trim().max(max).allow("", null);
+const businessBody = Joi.object({
+  name: Joi.string().trim().min(2).max(150),
+  legal_name: optionalText(200),
+  gstin: Joi.string().trim().uppercase().pattern(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/).allow("", null)
+    .messages({ "string.pattern.base": "GSTIN must be a valid 15-character GSTIN" }),
+  email: Joi.string().trim().email().max(150),
+  phone: optionalText(20),
+  currency: Joi.string().trim().uppercase().length(3),
+  timezone: Joi.string().trim().max(50),
+  locale: Joi.string().trim().max(10),
+  logo_url: optionalText(500),
+  favicon_url: optionalText(500),
+  address: optionalText(500),
+}).min(1);
+
+router.get("/business", requireModule("settings"), authorize("config", "read"), asyncHandler(async (req, res) => {
+  const tenant = await Tenant.findByPk(req.tenantId, {
+    attributes: ["name", "legal_name", "gstin", "email", "phone", "currency", "timezone", "locale", "logo_url", "favicon_url"],
+  });
+  const branding = await settingsService.getSetting(req.tenantId, "branding");
+  res.json({ success: true, data: { ...tenant.toJSON(), address: branding.address || null } });
+}));
+
+router.put("/business", requireModule("settings"), authorize("config", "update"), validate(businessBody), asyncHandler(async (req, res) => {
+  const body = req.body;
+  const tenantFields = ["name", "legal_name", "gstin", "email", "phone", "currency", "timezone", "locale", "logo_url", "favicon_url"];
+  const changes = {};
+  for (const field of tenantFields) if (body[field] !== undefined) changes[field] = body[field];
+  if (body.email) changes.email = body.email.toLowerCase();
+
+  if (Object.keys(changes).length) await Tenant.update(changes, { where: { id: req.tenantId } });
+
+  const brandingKeys = ["legal_name", "gstin", "email", "phone", "logo_url", "favicon_url", "address"];
+  if (brandingKeys.some((key) => body[key] !== undefined)) {
+    const current = await settingsService.getSetting(req.tenantId, "branding");
+    const branding = { ...current };
+    for (const key of brandingKeys) if (body[key] !== undefined) branding[key] = body[key];
+    await settingsService.putSetting(req.tenantId, "branding", branding);
+  }
+
+  forgetTenant(req.tenantId);
+  const tenant = await Tenant.findByPk(req.tenantId, {
+    attributes: ["name", "legal_name", "gstin", "email", "phone", "currency", "timezone", "locale", "logo_url", "favicon_url"],
+  });
+  const branding = await settingsService.getSetting(req.tenantId, "branding");
+  await auditLog.record(req, { module: "settings", action: "update_business", newValues: changes });
+  res.json({ success: true, message: "Business profile saved", data: { ...tenant.toJSON(), address: branding.address || null } });
+}));
+
+router.post("/business/image", requireModule("settings"), authorize("config", "update"), uploadTenantImage, (req, res) => {
+  if (!req.file) return res.status(400).json({ success: false, message: "Choose an image file" });
+  res.json({ success: true, data: { url: uploadedUrl(req, "branding") } });
+});
 
 // ─── Other settings: URL → setting key, module, permission ───────────────────
 const SECTIONS = [

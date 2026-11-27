@@ -47,12 +47,17 @@ const getBannerById = async (tenantId, id) => {
 };
 
 /** Public storefront read: active banners for a placement, display order first. */
-const getActiveBanners = async (tenantId, placement = "home_hero") =>
-  Banner.findAll({
+const getActiveBanners = async (tenantId, placement = "home_hero") => {
+  const rows = await Banner.findAll({
     where: { tenant_id: tenantId, is_active: 1, placement },
     include: CATEGORY_INCLUDE,
     order: [["sort_order", "ASC"], ["id", "ASC"]],
   });
+  return rows.map((row) => {
+    const { is_demo, ...plain } = row.toJSON();
+    return plain;
+  });
+};
 
 const createBanner = async (tenantId, data, transaction) => {
   const payload = normalize(data);
@@ -66,7 +71,7 @@ const updateBanner = async (tenantId, id, data) => {
   if (!banner) throw new AppError("Banner not found", 404);
   const payload = normalize(data);
   await ensureCategory(tenantId, payload.category_id);
-  await banner.update(payload);
+  await banner.update({ ...payload, is_demo: 0 });
   return getBannerById(tenantId, id);
 };
 

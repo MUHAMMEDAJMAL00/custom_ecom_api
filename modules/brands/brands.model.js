@@ -14,6 +14,7 @@ module.exports = (sequelize) => {
       description: { type: DataTypes.TEXT, allowNull: true },
       sort_order: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
       is_active: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 1 },
+      is_demo: { type: DataTypes.TINYINT, allowNull: false, defaultValue: 0 },
     },
     {
       tableName: "brands",

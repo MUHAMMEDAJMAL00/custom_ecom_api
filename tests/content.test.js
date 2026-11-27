@@ -65,7 +65,7 @@ test("resending the invite replaces the old link", async () => {
 });
 
 test("a shop with accounting gets MySkin's chart of accounts", async () => {
-  const shop = await createShop("ledger", { modules: ["accounting"] });
+  const shop = await createShop("ledger", { modules: ["accounting"], demo_catalogue: true });
   assert.equal(stepOf(shop.run, "accounting").status, "done");
   const branch = await db.Store.findOne({ where: { tenant_id: shop.id } });
   assert.equal(await db.LedgerAccount.count({ where: { tenant_id: shop.id, store_id: branch.id } }), DEFAULT_ACCOUNTS.length);
@@ -77,7 +77,7 @@ test("a shop with accounting gets MySkin's chart of accounts", async () => {
 });
 
 test("switching accounting on later seeds every branch", async () => {
-  const shop = await createShop("plain");
+  const shop = await createShop("plain", { demo_catalogue: true });
   assert.equal(stepOf(shop.run, "accounting").status, "skipped");
   await api("POST", "/stores", { tenant: "plain", token: shop.token, body: { name: "Second", code: "B2" } });
   assert.equal(await db.LedgerAccount.count({ where: { tenant_id: shop.id } }), 0);

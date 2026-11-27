@@ -252,6 +252,7 @@ async function runProvisioning(tenant, payload, { ownerPassword, req }) {
         name: "Main",
         code: "MAIN",
         email: payload.profile.email,
+        gstin: payload.profile.gstin || null,
         phone: payload.profile.phone || null,
         currency: payload.profile.currency,
         timezone: payload.profile.timezone,
@@ -364,7 +365,7 @@ async function runProvisioning(tenant, payload, { ownerPassword, req }) {
     mark("starter", "skipped", "Not requested.");
   } else {
     try {
-      await seedStarterContent(tenant);
+      await seedStarterContent(tenant, { demoCatalogue: payload.demo_catalogue !== false });
       mark("starter", "done");
     } catch (err) {
       mark("starter", "failed", err.message); // not fatal: the shop works without it

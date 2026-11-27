@@ -5,6 +5,7 @@ const service = require("./tenants.service");
 const provisioning = require("../provisioning/provisioning.service");
 const tenantUsers = require("./tenant-users.service");
 const tenantRoles = require("./tenant-roles.service");
+const demoContent = require("./demo-content.service");
 
 const id = (req) => parseInt(req.params.id, 10);
 
@@ -68,6 +69,15 @@ const getModules = asyncHandler(async (req, res) => {
 
 const setModules = asyncHandler(async (req, res) => {
   res.json({ success: true, message: "Modules updated", data: await service.setModules(id(req), req.body.modules, req) });
+});
+
+const getDemoContent = asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await demoContent.getSummary(id(req)) });
+});
+
+const removeDemoContent = asyncHandler(async (req, res) => {
+  const data = await demoContent.remove(id(req), req);
+  res.json({ success: true, message: "Demo data removed", data });
 });
 
 const getSetting = asyncHandler(async (req, res) => {
@@ -160,6 +170,8 @@ module.exports = {
   remove,
   getModules,
   setModules,
+  getDemoContent,
+  removeDemoContent,
   getSetting,
   putSetting,
   listDomains,

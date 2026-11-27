@@ -49,6 +49,7 @@ const createTenant = Joi.object({
     }),
   }).required(),
   starter_content: Joi.boolean().default(true),
+  demo_catalogue: Joi.boolean().default(false),
   route: Joi.object({
     subdomain: slug.allow("", null),
     custom_domain: Joi.string().trim().lowercase().max(253).allow("", null),

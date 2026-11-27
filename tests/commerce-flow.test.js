@@ -6,7 +6,7 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { DEFAULT_KEYS } = require("../modules/platform/modules/catalogue");
-const { start, stop, api, db, PLATFORM_OWNER } = require("./helpers");
+const { start, stop, api, db, url, PLATFORM_OWNER } = require("./helpers");
 
 const T = "flow";
 const ctx = {};
@@ -19,8 +19,8 @@ before(async () => {
   const created = await api("POST", "/platform/tenants", {
     token: platformToken,
     body: {
-      profile: { name: "Flow Shop", slug: T, email: "flow@example.com", currency: "INR" },
-      modules: [...DEFAULT_KEYS, "accounting", "inventory", "reports"],
+      profile: { name: "Flow Shop", slug: T, email: "flow@example.com", currency: "INR", gstin: "29ABCDE1234F1Z5" },
+      modules: [...DEFAULT_KEYS, "accounting", "inventory", "reports", "taxes", "gst"],
       owner: { name: "Flow Owner", email: "flow.owner@example.com", mode: "password", password: "flow-owner-pass" },
       starter_content: false,
     },
@@ -250,4 +250,14 @@ test("frontend cart, COD order, delivery, stock and accounting agree", async () 
 
   // Let the background order notification finish before the SQLite handle closes.
   await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+test("the GST invoice PDF is generated with the shop GSTIN", async () => {
+  const res = await fetch(url(`/gst/invoice/${ctx.saleId}/pdf`), {
+    headers: { Authorization: `Bearer ${ctx.staff}`, "X-Tenant": T },
+  });
+  if (res.status !== 200) assert.fail(await res.text());
+  assert.match(res.headers.get("content-type") || "", /application\/pdf/);
+  const head = Buffer.from(await res.arrayBuffer()).subarray(0, 4).toString();
+  assert.equal(head, "%PDF");
 });

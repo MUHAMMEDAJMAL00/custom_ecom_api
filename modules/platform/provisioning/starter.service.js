@@ -49,34 +49,40 @@ async function applyHomeLivingTheme(tenantId) {
   if (untouched) await settingsService.putSetting(tenantId, "theme", HOME_LIVING_DEMO_THEME);
 }
 
-async function seedStarterContent(tenant) {
+async function seedStarterContent(tenant, { demoCatalogue = false } = {}) {
   await ensureTemplateSections(tenant.id, tenant.layout_template);
 
-  // Home & Living shops get the same kind of starter catalogue as the Nesta demo:
-  // departments, brands, products, hero banners and stock, so the home page is complete.
   if (tenant.layout_template === "home-living") {
     await applyHomeLivingTheme(tenant.id);
-    await seedHomeLivingDemo(tenant);
+    // The full sample catalogue is optional. Off = no products, categories, brands or
+    // banners; the layout, theme and legal pages are still created.
+    if (demoCatalogue) await seedHomeLivingDemo(tenant);
     await seedLegalPages(tenant);
     return;
   }
 
-  const [category] = await Category.findOrCreate({
-    where: { tenant_id: tenant.id, slug: STARTER_CATEGORY.slug },
-    defaults: { ...STARTER_CATEGORY, tenant_id: tenant.id },
-  });
-
-  if (!(await Banner.count({ where: { tenant_id: tenant.id } }))) {
-    await Banner.create({
-      tenant_id: tenant.id,
-      placement: "home_hero",
-      eyebrow: "Welcome",
-      title: `Welcome to ${tenant.name}`,
-      text: "Fresh picks, every week.",
-      cta_label: "Shop now",
-      category_id: category.id,
-      sort_order: 1,
+  // Other layouts have a small starter set (one category + welcome banner). It is also
+  // opt-in: a new shop can start with an empty catalogue and add everything itself.
+  if (demoCatalogue) {
+    const [category] = await Category.findOrCreate({
+      where: { tenant_id: tenant.id, slug: STARTER_CATEGORY.slug },
+      defaults: { ...STARTER_CATEGORY, tenant_id: tenant.id, is_demo: 1 },
     });
+    if (!category.is_demo) await category.update({ is_demo: 1 });
+
+    if (!(await Banner.count({ where: { tenant_id: tenant.id } }))) {
+      await Banner.create({
+        tenant_id: tenant.id,
+        placement: "home_hero",
+        eyebrow: "Welcome",
+        title: `Welcome to ${tenant.name}`,
+        text: "Fresh picks, every week.",
+        cta_label: "Shop now",
+        category_id: category.id,
+        sort_order: 1,
+        is_demo: 1,
+      });
+    }
   }
 
   await seedLegalPages(tenant);

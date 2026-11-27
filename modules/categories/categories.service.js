@@ -126,7 +126,7 @@ const updateCategory = async (tenantId, id, data) => {
     if (clash) throw new AppError("Slug already exists", 409);
   }
   if (data.parent_id !== undefined) await ensureValidParent(tenantId, id, data.parent_id);
-  await category.update(data);
+  await category.update({ ...data, is_demo: 0 });
   return getCategoryById(tenantId, id);
 };
 

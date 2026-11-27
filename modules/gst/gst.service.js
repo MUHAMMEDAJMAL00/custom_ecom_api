@@ -36,7 +36,7 @@ const getSaleGST = async (sale_id, store_id = null) => {
       { model: SaleItem, as: "items" },
       {
         model: Store,
-        attributes: ["id", "name", "code", "address", "phone", "email"],
+        attributes: ["id", "name", "code", "address", "phone", "email", "gstin"],
       },
       {
         model: Customer,

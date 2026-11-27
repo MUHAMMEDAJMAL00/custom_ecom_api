@@ -1,6 +1,7 @@
 "use strict";
 
 const express = require("express");
+const { Op } = require("sequelize");
 const router = express.Router();
 const asyncHandler = require("../../utils/asyncHandler");
 const settingsService = require("../settings/settings.service");
@@ -10,6 +11,7 @@ const categories = require("../categories/categories.service");
 const banners = require("../banners/banners.service");
 const homeSections = require("../homeSections/homeSections.service");
 const { resolveLayout } = require("../../config/layouts");
+const { Product, Category, TenantDomain } = require("../../database/index");
 
 // Public storefront API (tenant resolved from the host): theme, categories, banners,
 // home sections (platform versions), plus MySkin's public catalogue reads — products,
@@ -21,6 +23,46 @@ const STOREFRONT_FEATURES = [
   "reviews", "wishlist", "marketplace", "discounts", "newsletter", "returns",
   "brands", "online_payments", "cash_on_delivery", "shipping", "order_tracking", "cms_pages", "navigation", "seo", "inventory",
 ];
+
+// ─── SEO: sitemap + robots (public, per shop) ────────────────────────────────
+const xmlEscape = (value) => String(value || "")
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+
+async function publicBase(req) {
+  const primary = await TenantDomain.findOne({
+    where: { tenant_id: req.tenantId, verified_at: { [Op.ne]: null } },
+    attributes: ["domain"],
+    order: [["is_primary", "DESC"], ["id", "ASC"]],
+  });
+  if (primary?.domain) return `https://${primary.domain}`;
+  return `https://${req.tenant.slug}.${env.platform.rootDomain}`;
+}
+
+router.get("/sitemap.xml", asyncHandler(async (req, res) => {
+  const base = await publicBase(req);
+  const [products, categories, pages] = await Promise.all([
+    Product.findAll({ where: { tenant_id: req.tenantId, is_active: 1 }, attributes: ["public_id"], raw: true }),
+    Category.findAll({ where: { tenant_id: req.tenantId, is_active: 1 }, attributes: ["slug"], raw: true }),
+    settingsService.getSetting(req.tenantId, "legal"),
+  ]);
+  const urls = [
+    { loc: `${base}/`, priority: "1.0" },
+    { loc: `${base}/catalog`, priority: "0.9" },
+    ...categories.map((c) => ({ loc: `${base}/catalog/category/${encodeURIComponent(c.slug)}`, priority: "0.7" })),
+    ...products.filter((p) => p.public_id).map((p) => ({ loc: `${base}/catalog/product/${encodeURIComponent(p.public_id)}`, priority: "0.8" })),
+    ...Object.keys(pages || {}).map((slug) => ({ loc: `${base}/pages/${encodeURIComponent(slug)}`, priority: "0.3" })),
+  ];
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls
+    .map((u) => `  <url><loc>${xmlEscape(u.loc)}</loc><priority>${u.priority}</priority></url>`)
+    .join("\n")}\n</urlset>`;
+  res.type("application/xml").send(xml);
+}));
+
+router.get("/robots.txt", asyncHandler(async (req, res) => {
+  const base = await publicBase(req);
+  res.type("text/plain").send(`User-agent: *\nAllow: /\nSitemap: ${base}/sitemap.xml\n`);
+}));
 
 // Every public storefront call (catalogue, search, pages...) is limited per shop and IP,
 // so the catalogue can't be scraped or hammered cheaply. A normal shopper makes far

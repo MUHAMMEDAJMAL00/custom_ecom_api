@@ -306,7 +306,7 @@ const getAllSales = async ({
     include: [
       { model: Customer, attributes: ["id", "name", "phone"], required: false },
       { model: User, attributes: ["id", "name"], required: false },
-      { model: Store, attributes: ["id", "name", "code"], required: false },
+      { model: Store, attributes: ["id", "name", "code", "gstin"], required: false },
       { model: SaleItem, as: "items", attributes: ["id", "product_id", "product_name", "quantity", "unit_price", "total_price", "discount_amount", "tax_amount", "purchase_price", "seller_id", "commission_rate", "commission_amount", "seller_earning"], required: false },
       { model: TaxGroup, as: "TaxGroup", attributes: ["id", "name", "rate", "tax_type", "components"], required: false },
     ],
@@ -344,7 +344,7 @@ const getSaleById = async (id, t = null, storeId = null) => {
     include: [
       { model: Customer, attributes: ["id", "name", "phone"] },
       { model: User, attributes: ["id", "name"] },
-      { model: Store, attributes: ["id", "name", "code"] },
+      { model: Store, attributes: ["id", "name", "code", "gstin"] },
       {
         model: SaleItem,
         as: "items",
@@ -1088,7 +1088,7 @@ const getByInvoiceNumber = async (invoice_number, store_id = null) => {
     include: [
       { model: Customer, attributes: ["id", "name", "phone"] },
       { model: User, attributes: ["id", "name"] },
-      { model: Store, attributes: ["id", "name", "code"] },
+      { model: Store, attributes: ["id", "name", "code", "gstin"] },
       {
         model: SaleItem,
         as: "items",

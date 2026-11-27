@@ -57,6 +57,9 @@ module.exports = (sequelize) => {
       // Extra photos after the main image_url, in display order
       gallery_urls: { type: DataTypes.JSON, allowNull: true },
       is_active: { type: DataTypes.TINYINT, defaultValue: 1 },
+      // Sample row created by the Home & Living starter catalogue. Only demo rows are
+      // removed by the platform "Remove demo catalogue" action.
+      is_demo: { type: DataTypes.TINYINT, defaultValue: 0 },
       is_service: { type: DataTypes.TINYINT, defaultValue: 0 },
       alert_quantity: { type: DataTypes.INTEGER, defaultValue: 5 },
       max_quantity: { type: DataTypes.INTEGER, allowNull: true },

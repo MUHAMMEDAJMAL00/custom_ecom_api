@@ -16,6 +16,7 @@ module.exports = (sequelize) => {
       image_url: { type: DataTypes.TEXT },
       sort_order: { type: DataTypes.INTEGER, defaultValue: 0 },
       is_active: { type: DataTypes.TINYINT, defaultValue: 1 },
+      is_demo: { type: DataTypes.TINYINT, defaultValue: 0 },
     },
     {
       tableName: "categories",

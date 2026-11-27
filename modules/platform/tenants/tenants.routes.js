@@ -35,6 +35,11 @@ router.post("/:id/activate", canSuspend, controller.activate);
 router.get("/:id/modules", can("tenant_modules", "read"), controller.getModules);
 router.put("/:id/modules", can("tenant_modules", "update"), validate(schema.setModules), controller.setModules);
 
+// Starter demo catalogue seeded for Home & Living shops. Read shows the counts;
+// delete removes only rows with is_demo = 1.
+router.get("/:id/demo-content", canRead, controller.getDemoContent);
+router.delete("/:id/demo-content", canUpdate, controller.removeDemoContent);
+
 router.get("/:id/settings/:key", can("tenant_settings", "read"), controller.getSetting);
 router.put("/:id/settings/:key", can("tenant_settings", "update"), controller.putSetting);
 

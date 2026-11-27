@@ -55,6 +55,17 @@ const BANNERS = [
 const slugify = (name) => name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
   .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
+// Exact demo signatures, used to recognise starter rows created before is_demo existed.
+// A row is only treated as legacy demo content when the shop uses Home & Living and the
+// SKU + name (products), slug (categories/brands) or title (banners) all match.
+const DEMO_SIGNATURES = {
+  productSkus: PRODUCTS.map((_, i) => `HL-${String(i + 1).padStart(3, "0")}`),
+  productNames: PRODUCTS.map(([name]) => name),
+  categorySlugs: CATEGORIES.flatMap((c) => [c.slug, ...c.children.map(([, slug]) => slug)]),
+  brandSlugs: BRANDS.map(slugify),
+  bannerTitles: BANNERS.map((b) => b.title),
+};
+
 /**
  * Seeds the Home & Living starter catalogue. Safe to call again: categories and
  * brands are matched by slug, products by SKU, banners only when none exist.
@@ -69,17 +80,19 @@ async function seedHomeLivingDemo(tenant) {
       where: { tenant_id: tenant.id, slug: c.slug },
       defaults: {
         tenant_id: tenant.id, name: c.name, slug: c.slug,
-        image_url: img(c.image, 400, 400), sort_order: i + 1,
+        image_url: img(c.image, 400, 400), sort_order: i + 1, is_demo: 1,
       },
     });
+    if (!parent.is_demo) await parent.update({ is_demo: 1 });
     categoryIds[c.slug] = parent.id;
     for (const [j, [name, slug]] of c.children.entries()) {
       const [child] = await Category.findOrCreate({
         where: { tenant_id: tenant.id, slug },
         defaults: {
-          tenant_id: tenant.id, name, slug, parent_id: parent.id, sort_order: j + 1,
+          tenant_id: tenant.id, name, slug, parent_id: parent.id, sort_order: j + 1, is_demo: 1,
         },
       });
+      if (!child.is_demo) await child.update({ is_demo: 1 });
       categoryIds[slug] = child.id;
     }
   }
@@ -89,15 +102,19 @@ async function seedHomeLivingDemo(tenant) {
     const slug = slugify(name);
     const [brand] = await Brand.findOrCreate({
       where: { tenant_id: tenant.id, slug },
-      defaults: { tenant_id: tenant.id, name, slug, sort_order: i + 1 },
+      defaults: { tenant_id: tenant.id, name, slug, sort_order: i + 1, is_demo: 1 },
     });
+    if (!brand.is_demo) await brand.update({ is_demo: 1 });
     brandIds[name] = brand.id;
   }
 
   for (const [i, [name, category, brand, price, mrp, image, description]] of PRODUCTS.entries()) {
     const sku = `HL-${String(i + 1).padStart(3, "0")}`;
     const existing = await Product.findOne({ where: { tenant_id: tenant.id, sku } });
-    if (existing) continue;
+    if (existing) {
+      if (!existing.is_demo) await existing.update({ is_demo: 1 });
+      continue;
+    }
     const product = await productService.createProduct({
       tenant_id: tenant.id,
       store_id: store.id,
@@ -114,6 +131,7 @@ async function seedHomeLivingDemo(tenant) {
       image_url: img(image),
       description,
       is_active: 1,
+      is_demo: 1,
     });
     await ProductInventory.findOrCreate({
       where: { tenant_id: tenant.id, product_id: product.id, store_id: store.id, variant_id: null },
@@ -133,9 +151,10 @@ async function seedHomeLivingDemo(tenant) {
         image_url: b.image,
         category_id: categoryIds[b.category] || null,
         sort_order: i + 1,
+        is_demo: 1,
       });
     }
   }
 }
 
-module.exports = { seedHomeLivingDemo, HOME_LIVING_DEMO_THEME: { primary: "#7c5c3a", primary_dark: "#4e3821", tint: "#f0e6d6", soft: "#faf6f1", background: "#faf8f5", text: "#2d1f10", header: "#ffffff", footer: "#3b2a1a", button_shape: "rounded", button_style: "gradient" } };
+module.exports = { seedHomeLivingDemo, HOME_LIVING_DEMO_THEME: { primary: "#7c5c3a", primary_dark: "#4e3821", tint: "#f0e6d6", soft: "#faf6f1", background: "#faf8f5", text: "#2d1f10", header: "#ffffff", footer: "#3b2a1a", button_shape: "rounded", button_style: "gradient" }, DEMO_SIGNATURES };

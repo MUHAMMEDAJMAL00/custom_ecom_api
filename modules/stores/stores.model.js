@@ -14,6 +14,7 @@ module.exports = (sequelize) => {
       address: { type: DataTypes.TEXT },
       phone: { type: DataTypes.STRING(20) },
       email: { type: DataTypes.STRING(100) },
+      gstin: { type: DataTypes.STRING(15) },
       currency: { type: DataTypes.STRING(10), defaultValue: "INR" },
       timezone: { type: DataTypes.STRING(50), defaultValue: "Asia/Kolkata" },
       allow_negative_stock: { type: DataTypes.TINYINT(1), defaultValue: 0 },

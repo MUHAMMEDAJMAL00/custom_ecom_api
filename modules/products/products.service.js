@@ -667,7 +667,9 @@ const updateProduct = async (id, data, userId, storeId = null) => {
     await Product.sequelize.transaction(async (transaction) => {
     delete productData.store_id;
     if (Object.keys(productData).length) {
-      await Product.update(productData, { where: { id, store_id: existingProduct.store_id }, transaction });
+      // Any real edit makes this a normal shop row: demo cleanup must not delete it later.
+  productData.is_demo = 0;
+  await Product.update(productData, { where: { id, store_id: existingProduct.store_id }, transaction });
     }
 
     if (barcodeChanged && userId) {
@@ -1381,7 +1383,7 @@ const findIdByPublicRef = async (ref) => {
 };
 
 // Fields never shown to shoppers: cost price and internal stock/store data
-const INTERNAL_PRODUCT_FIELDS = ["purchase_price", "store_id", "alert_quantity", "seller_id", "created_by", "updated_by", "deleted_at", "ProductBarcodes"];
+const INTERNAL_PRODUCT_FIELDS = ["purchase_price", "store_id", "alert_quantity", "seller_id", "created_by", "updated_by", "deleted_at", "ProductBarcodes", "is_demo"];
 
 /**
  * Public (storefront) shape of a product. Stock is summed across stores per variant,

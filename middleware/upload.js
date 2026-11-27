@@ -90,6 +90,12 @@ const uploadReviewImage = multer({
   limits: { fileSize: 4 * 1024 * 1024 },
 }).single("image");
 
+const uploadTenantImage = multer({
+  storage: makeStorage("branding"),
+  fileFilter: imageFilter,
+  limits: { fileSize: 2 * 1024 * 1024 },
+}).single("image");
+
 const xlsxFilter = (_req, file, cb) => {
   const ext = path.extname(file.originalname).toLowerCase();
   if ([".xlsx", ".xls"].includes(ext)) return cb(null, true);
@@ -121,5 +127,6 @@ module.exports = {
   uploadBrandLogo: verifiedImage(uploadBrandLogo),
   uploadBannerImage: verifiedImage(uploadBannerImage),
   uploadReviewImage: verifiedImage(uploadReviewImage),
+  uploadTenantImage: verifiedImage(uploadTenantImage),
   uploadProductXlsx,
 };

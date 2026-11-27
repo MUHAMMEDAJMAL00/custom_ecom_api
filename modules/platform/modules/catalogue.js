@@ -92,12 +92,12 @@ const MODULES = [
   m("messaging", "Messaging", GROUPS.INTEGRATIONS, "SMS / WhatsApp through Centrix.", { permission_modules: ["centrix"] }),
 
   // ── Optional: new builds (not in MySkin) ───────────────────────────────────
-  m("cash_on_delivery", "Cash on delivery", GROUPS.SALES, "COD option at checkout.", { is_built: false, depends_on: ["orders"] }),
+  m("cash_on_delivery", "Cash on delivery", GROUPS.SALES, "COD option at checkout.", { depends_on: ["orders"] }),
   m("shipping", "Shipping", GROUPS.SALES, "Shipping zones and rates at checkout.", { is_built: false, depends_on: ["orders"] }),
   m("order_tracking", "Order tracking", GROUPS.SALES, "Courier and tracking numbers for customers.", { is_built: false, depends_on: ["orders"] }),
   m("cms_pages", "CMS pages", GROUPS.WEBSITE, "Editable About, Terms, Privacy and Refund pages.", { is_built: false, depends_on: ["website"] }),
   m("navigation", "Navigation menus", GROUPS.WEBSITE, "Editable header and footer menus.", { is_built: false, depends_on: ["website"] }),
-  m("seo", "SEO", GROUPS.WEBSITE, "Meta tags, sitemap and robots.", { is_built: false, depends_on: ["website"] }),
+  m("seo", "SEO", GROUPS.WEBSITE, "Meta tags, sitemap and robots.", { depends_on: ["website"] }),
 ].map((mod, index) => ({ ...mod, sort_order: (index + 1) * 10 }));
 
 const BY_KEY = new Map(MODULES.map((mod) => [mod.key, mod]));

@@ -49,6 +49,7 @@ const createStore = async (tenantId, data) => {
       address: data.address || null,
       phone: data.phone || null,
       email: data.email || null,
+      gstin: data.gstin || null,
       currency: data.currency || "INR",
       timezone: data.timezone || "Asia/Kolkata",
       allow_negative_stock: data.allow_negative_stock || 0,

@@ -4,6 +4,15 @@ const { currentShopName } = require("../../utils/tenantContext");
 const PDFDocument = require("pdfkit");
 const { getSaleGST } = require("./gst.service");
 const AppError = require("../../utils/AppError");
+const { Tenant } = require("../../database/index");
+
+/** Branch GSTIN, falling back to the shop GSTIN saved at creation. */
+async function resolveGstin(sale) {
+  if (sale.Store?.gstin) return sale.Store.gstin;
+  if (!sale.tenant_id) return null;
+  const tenant = await Tenant.findByPk(sale.tenant_id, { attributes: ["gstin"] });
+  return tenant?.gstin || null;
+}
 
 // ─── Number to Words ──────────────────────────────────────────────────────────
 const numberToWords = (num) => {
@@ -96,7 +105,8 @@ const generateInvoicePDF = async (sale_id, storeId, res) => {
   const W = 515;
   const store = sale.Store;
   if (!store) throw new AppError("Store information not found for this sale", 404);
-  if (!store.gstin) throw new AppError("Store GSTIN is not configured. Cannot generate tax invoice.", 422);
+  const gstin = await resolveGstin(sale);
+  if (!gstin) throw new AppError("Store GSTIN is not configured. Cannot generate tax invoice.", 422);
 
   // ── Header ──────────────────────────────────────────────────────────────────
   doc
@@ -112,7 +122,7 @@ const generateInvoicePDF = async (sale_id, storeId, res) => {
     .text(`Phone: ${store.phone || ""}  Email: ${store.email || ""}`, {
       align: "center",
     })
-    .text(`GSTIN: ${store.gstin}`, { align: "center" });
+    .text(`GSTIN: ${gstin}`, { align: "center" });
 
   doc.moveDown(0.5);
   doc.moveTo(40, doc.y).lineTo(555, doc.y).stroke();
@@ -301,6 +311,7 @@ const generateReceiptPDF = async (sale_id, storeId, res) => {
 
   const store = sale.Store;
   if (!store) throw new AppError("Store information not found for this sale", 404);
+  const gstin = await resolveGstin(sale);
 
   const W = 206; // usable width
 
@@ -314,8 +325,8 @@ const generateReceiptPDF = async (sale_id, storeId, res) => {
     .font("Helvetica")
     .text(store.address || "", { align: "center" })
     .text(store.phone || "", { align: "center" });
-  if (store.gstin) {
-    doc.text(`GSTIN: ${store.gstin}`, { align: "center" });
+  if (gstin) {
+    doc.text(`GSTIN: ${gstin}`, { align: "center" });
   }
 
   doc.moveDown(0.3);

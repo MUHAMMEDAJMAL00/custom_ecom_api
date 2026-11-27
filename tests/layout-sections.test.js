@@ -17,6 +17,7 @@ const wizard = (slug, layout) => ({
   design: { layout_template: layout },
   modules: ["catalog", "home_sections", "website", "home_banners", "newsletter"],
   owner: { name: "Owner", email: `owner-${slug}@example.com`, mode: "password", password: `owner-${slug}-pass` },
+  demo_catalogue: true,
   route: {},
 });
 
