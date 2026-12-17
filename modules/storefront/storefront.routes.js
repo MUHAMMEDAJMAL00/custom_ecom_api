@@ -82,12 +82,17 @@ router.use(require("express-rate-limit")({
 // One call at app start: tenant profile, theme, layout, enabled features, SEO.
 router.get("/bootstrap", asyncHandler(async (req, res) => {
   const t = req.tenant;
-  const [theme, seo, modules, content] = await Promise.all([
+  const [theme, seo, modules, content, onlineReady] = await Promise.all([
     settingsService.getSetting(t.id, "theme"),
     settingsService.getSetting(t.id, "seo"),
     enabledModules(t.id),
     homeSections.getSiteContent(t.id, t.layout_template),
+    // Online payment shows at checkout only when a Razorpay account is ready for this shop
+    require("../payment/payment.service").onlineAvailable(t.id),
   ]);
+  // A copy: the module set is cached and shared with access checks
+  const features = new Set(modules);
+  if (!onlineReady) features.delete("online_payments");
   res.json({
     success: true,
     data: {
@@ -104,7 +109,7 @@ router.get("/bootstrap", asyncHandler(async (req, res) => {
       },
       layout_template: resolveLayout(t.layout_template),
       theme,
-      features: Object.fromEntries(STOREFRONT_FEATURES.map((key) => [key, modules.has(key)])),
+      features: Object.fromEntries(STOREFRONT_FEATURES.map((key) => [key, features.has(key)])),
       navigation: { header: [], footer: [] },
       seo: { title: seo.title || t.name, description: seo.description || "", keywords: seo.keywords || "" },
       // Sections switched off in Website → Home Sections, and site-wide copy (bar, footer)
@@ -198,6 +203,13 @@ router.post(
   requireModule("online_payments"),
   validate(schema.razorpayOrder),
   catalog.createRazorpayOrder,
+);
+router.post(
+  "/payments/razorpay-order/:orderId/failed",
+  authenticateCustomer,
+  requireModule("online_payments"),
+  validate(require("../payment/payment.validation").paymentFailure),
+  catalog.reportRazorpayFailure,
 );
 router.post("/orders", authenticateCustomer, quoteLimiter, validate(schema.placeOrder), catalog.placeOrder);
 router.get("/orders", authenticateCustomer, catalog.getMyOrders);

@@ -21,6 +21,16 @@ const PLATFORM_PERMISSIONS = [
   { module: "tenant_settings", action: "read", description: "View shop settings" },
   { module: "tenant_settings", action: "update", description: "Change shop settings" },
 
+  { module: "subscriptions", action: "read", description: "View shop subscriptions and payments" },
+  { module: "subscriptions", action: "update", description: "Change, extend, reset and cancel shop subscriptions; record payments" },
+
+  { module: "plans", action: "read", description: "View subscription plan templates" },
+  { module: "plans", action: "update", description: "Create, edit, archive and restore subscription plan templates" },
+  { module: "billing", action: "read", description: "View billing settings and subscription invoices" },
+  { module: "payments", action: "read", description: "View the payment gateway and every shop's online payments" },
+  { module: "payments", action: "update", description: "Change the platform Razorpay account (keys, test/live)" },
+  { module: "billing", action: "update", description: "Change billing settings (company, GST, invoice numbering); cancel invoices" },
+
   { module: "provisioning", action: "read", description: "View provisioning runs" },
   { module: "provisioning", action: "retry", description: "Retry failed provisioning" },
 
@@ -65,6 +75,11 @@ const SYSTEM_PLATFORM_ROLES = [
       "tenant_domains:read",
       "tenant_domains:update",
       "tenant_settings:read",
+      "subscriptions:read",
+      "subscriptions:update",
+      "plans:read",
+      "billing:read",
+      "payments:read",
       "provisioning:read",
       "provisioning:retry",
       "modules:read",
@@ -76,7 +91,7 @@ const SYSTEM_PLATFORM_ROLES = [
     label: "Support",
     description: "Read-only access to shops, modules, dashboard and audit log.",
     is_system: true,
-    permissions: ["dashboard:read", "tenants:read", "modules:read", "audit_log:read"],
+    permissions: ["dashboard:read", "tenants:read", "subscriptions:read", "plans:read", "modules:read", "audit_log:read"],
   },
 ];
 

@@ -6,9 +6,29 @@ const controller = require("./tenants.controller");
 const schema = require("./tenants.validation");
 const validate = require("../../../middleware/validate");
 const userSchema = require("../../users/users.validation");
+const AppError = require("../../../utils/AppError");
 const { requirePlatformPermission } = require("../../../middleware/platformAuth");
 
 const can = requirePlatformPermission;
+
+// Screens address a shop by its random public_id (32 hex characters), so the
+// database number never shows in the browser. A plain number still works for
+// internal calls. The rest of the module keeps using the number.
+router.param("id", async (req, res, next, value) => {
+  try {
+    if (/^[a-f0-9]{32}$/i.test(value)) {
+      const { Tenant } = require("../../../database/index");
+      const row = await Tenant.findOne({ where: { public_id: value.toLowerCase() }, attributes: ["id"], raw: true });
+      if (!row) return next(new AppError("Shop not found", 404));
+      req.params.id = String(row.id);
+    } else if (!/^\d+$/.test(value)) {
+      return next(new AppError("Shop not found", 404));
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 const canRead = can("tenants", "read");
 const canCreate = can("tenants", "create");
 const canUpdate = can("tenants", "update");
@@ -42,6 +62,9 @@ router.delete("/:id/demo-content", canUpdate, controller.removeDemoContent);
 
 router.get("/:id/settings/:key", can("tenant_settings", "read"), controller.getSetting);
 router.put("/:id/settings/:key", can("tenant_settings", "update"), controller.putSetting);
+
+// The shop's subscription (plans are templates; see modules/platform/subscriptions)
+router.use("/:id/subscription", require("../subscriptions/tenant-subscription.routes"));
 
 router.get("/:id/domains", can("tenant_domains", "read"), controller.listDomains);
 router.post("/:id/domains", can("tenant_domains", "update"), validate(schema.addDomain), controller.addDomain);

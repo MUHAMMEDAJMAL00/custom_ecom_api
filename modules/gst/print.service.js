@@ -454,4 +454,4 @@ const generateReceiptPDF = async (sale_id, storeId, res) => {
   doc.end();
 };
 
-module.exports = { generateInvoicePDF, generateReceiptPDF };
+module.exports = { generateInvoicePDF, generateReceiptPDF, numberToWords };

@@ -106,8 +106,10 @@ const layoutDemos = asyncHandler(async (req, res) => {
 
 const updateDomain = asyncHandler(async (req, res) => {
   const domainId = parseInt(req.params.domainId, 10);
-  if (req.body.subdomain !== undefined) {
-    return res.json({ success: true, message: "Subdomain changed", data: await service.changeSubdomain(id(req), domainId, req.body.subdomain, req) });
+  // "domain" takes a name or a full domain; "subdomain" is the older name for the same thing
+  const next = req.body.domain !== undefined ? req.body.domain : req.body.subdomain;
+  if (next !== undefined) {
+    return res.json({ success: true, message: "Domain changed", data: await service.changeDomain(id(req), domainId, next, req) });
   }
   res.json({ success: true, message: "Primary domain changed", data: await service.makePrimary(id(req), domainId, req) });
 });

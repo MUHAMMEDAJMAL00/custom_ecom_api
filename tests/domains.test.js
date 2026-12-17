@@ -50,6 +50,18 @@ test("a shop can be created on a chosen subdomain", async () => {
   assert.equal(taken.status, 409, "a live shop's subdomain cannot be reused");
 });
 
+test("screens can address a shop by its public_id instead of the number", async () => {
+  const detail = (await api("GET", `/platform/tenants/${ids.voltix}`, { token })).body.data;
+  assert.match(detail.public_id, /^[a-f0-9]{32}$/);
+  const byPublic = await api("GET", `/platform/tenants/${detail.public_id}/domains`, { token });
+  assert.equal(byPublic.status, 200, JSON.stringify(byPublic.body));
+  assert.ok(byPublic.body.data.some((d) => d.domain === "electronics.platform.test"));
+  const unknown = await api("GET", `/platform/tenants/${"0".repeat(32)}/domains`, { token });
+  assert.equal(unknown.status, 404);
+  const junk = await api("GET", `/platform/tenants/abc/domains`, { token });
+  assert.equal(junk.status, 404);
+});
+
 test("subdomains can be added, renamed and removed; the primary stays", async () => {
   const added = await api("POST", `/platform/tenants/${ids.voltix}/domains`, { token, body: { domain: "voltix.platform.test" } });
   assert.equal(added.status, 201, JSON.stringify(added.body));
@@ -186,14 +198,45 @@ test("layout demos: one active shop per layout, configurable", async () => {
   assert.equal((await api("GET", "/platform/tenants/layout-demos")).status, 401, "platform login required");
 });
 
+test("a custom domain added by Super Admin works at once", async () => {
+  const add = await api("POST", `/platform/tenants/${ids.lumiere}/domains`, { token, body: { domain: "beauty.client-shop.in" } });
+  assert.equal(add.status, 201, JSON.stringify(add.body));
+  assert.equal(add.body.data.type, "custom");
+  assert.ok(add.body.data.verified_at, "no TXT check by default");
+  assert.ok(!add.body.data.dns_instructions.some((r) => r.type === "TXT"));
+  assert.equal(await shopForHost("beauty.client-shop.in"), "lumiere");
+});
+
+test("Edit can move an address between .<root> and a custom domain, and names the shop holding a taken one", async () => {
+  const domains = (await api("GET", `/platform/tenants/${ids.lumiere}/domains`, { token })).body.data;
+  const custom = domains.find((d) => d.domain === "beauty.client-shop.in");
+  const toRoot = await api("PATCH", `/platform/tenants/${ids.lumiere}/domains/${custom.id}`, { token, body: { domain: "lumi-beauty" } });
+  assert.equal(toRoot.status, 200, JSON.stringify(toRoot.body));
+  assert.equal(toRoot.body.data.domain, "lumi-beauty.platform.test");
+  assert.equal(toRoot.body.data.type, "subdomain");
+  const toCustom = await api("PATCH", `/platform/tenants/${ids.lumiere}/domains/${custom.id}`, { token, body: { domain: "beauty.client-shop.in" } });
+  assert.equal(toCustom.status, 200, JSON.stringify(toCustom.body));
+  assert.equal(toCustom.body.data.type, "custom");
+  assert.ok(toCustom.body.data.verified_at);
+  assert.equal(await shopForHost("beauty.client-shop.in"), "lumiere");
+
+  const taken = await api("POST", `/platform/tenants/${ids.voltix}/domains`, { token, body: { domain: "beauty.client-shop.in" } });
+  assert.equal(taken.status, 409);
+  assert.match(taken.body.message, /lumiere/, "the error names the shop that holds the domain");
+});
+
 test("custom domains keep their rules", async () => {
-  const add = await api("POST", `/platform/tenants/${ids.lumiere}/domains`, { token, body: { domain: "shop.lumiere-client.com" } });
+  process.env.CUSTOM_DOMAIN_TXT_CHECK = "true";
+  let add;
+  try {
+    add = await api("POST", `/platform/tenants/${ids.lumiere}/domains`, { token, body: { domain: "shop.lumiere-client.com" } });
+  } finally {
+    delete process.env.CUSTOM_DOMAIN_TXT_CHECK;
+  }
   assert.equal(add.status, 201);
   assert.equal(add.body.data.type, "custom");
-  assert.ok(!add.body.data.verified_at, "custom domains start unverified");
+  assert.ok(!add.body.data.verified_at, "with CUSTOM_DOMAIN_TXT_CHECK=true custom domains start unverified");
   assert.equal(await shopForHost("shop.lumiere-client.com"), null, "unverified custom domains do not resolve");
-  const rename = await api("PATCH", `/platform/tenants/${ids.lumiere}/domains/${add.body.data.id}`, { token, body: { subdomain: "x-y-z" } });
-  assert.equal(rename.status, 409, "only subdomains can be renamed");
   const both = await api("PATCH", `/platform/tenants/${ids.lumiere}/domains/${add.body.data.id}`, { token, body: { subdomain: "abc", is_primary: true } });
   assert.equal(both.status, 400);
   const root = await api("POST", `/platform/tenants/${ids.lumiere}/domains`, { token, body: { domain: "platform.test" } });

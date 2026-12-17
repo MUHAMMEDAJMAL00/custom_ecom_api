@@ -96,7 +96,9 @@ const getPublicSections = async (tenantId, template) => {
   for (const product of products) {
     if (await productService.isPubliclyVisible(product)) visibleProducts.push(product);
   }
-  const productById = new Map(visibleProducts.map((p) => [p.id, productService.toPublicProduct(p)]));
+  const publicProducts = visibleProducts.map((p) => productService.toPublicProduct(p));
+  await require("../storefront/stock.service").attachStock(publicProducts);
+  const productById = new Map(publicProducts.map((p) => [p.id, p]));
 
   const strip = ({ created_at, updated_at, createdAt, updatedAt, is_active, tenant_id, ...row }) =>
     ({ ...row, ...(row.link_url ? { link_url: publicLink(row.link_url) } : {}) });

@@ -39,4 +39,15 @@ async function releaseIfHeldByDeletedShop(host, transaction) {
   return true;
 }
 
-module.exports = { SUBDOMAIN_PATTERN, platformHost, isUnderPlatform, subdomainFormatProblem, releaseIfHeldByDeletedShop };
+/** "This domain is already connected to <shop>." for a host a live shop holds. */
+async function takenMessage(host, transaction) {
+  const row = await TenantDomain.findOne({
+    where: { domain: host },
+    include: [{ model: Tenant, attributes: ["name", "slug"] }],
+    transaction,
+  });
+  const shop = row && row.Tenant ? `${row.Tenant.name} (${row.Tenant.slug})` : "another shop";
+  return `${host} is already connected to ${shop}. Remove it there first.`;
+}
+
+module.exports = { SUBDOMAIN_PATTERN, platformHost, isUnderPlatform, subdomainFormatProblem, releaseIfHeldByDeletedShop, takenMessage };

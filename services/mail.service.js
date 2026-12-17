@@ -36,16 +36,16 @@ function transportFor(config) {
 }
 
 /**
- * @param {{ tenantId?: number, to: string, subject: string, text: string }} message
+ * @param {{ tenantId?: number, to: string, subject: string, text: string, attachments?: Array<{ filename: string, content: Buffer }> }} message
  * @returns {Promise<{ sent: boolean, reason?: string }>}
  */
-async function send({ tenantId = null, to, subject, text }) {
+async function send({ tenantId = null, to, subject, text, attachments }) {
   if (!to) return { sent: false, reason: "No email address" };
   try {
     const config = await configFor(tenantId);
     if (!config) return { sent: false, reason: "Email is not configured (set PLATFORM_SMTP_HOST and PLATFORM_MAIL_FROM)" };
-    await transportFor(config).sendMail({ from: config.from, to, subject, text });
-    if (process.env.NODE_ENV === "test") outbox.push({ tenantId, to, subject, text });
+    await transportFor(config).sendMail({ from: config.from, to, subject, text, ...(attachments?.length ? { attachments } : {}) });
+    if (process.env.NODE_ENV === "test") outbox.push({ tenantId, to, subject, text, ...(attachments?.length ? { attachments: attachments.map((a) => a.filename) } : {}) });
     return { sent: true };
   } catch (err) {
     console.error("[Mail] send failed:", err.message);

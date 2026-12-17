@@ -15,29 +15,12 @@ const { runWithTenant } = require("../../utils/tenantContext");
 router.use("/platform", require("../../modules/platform/platform.routes"));
 
 // ─── Everything below belongs to one tenant, resolved from the host ──────────
-// ─── Razorpay webhook: Razorpay calls the API host, so the tenant comes from the path.
-// The handler verifies the body with that shop's webhook secret and runs everything
-// inside the shop's tenant context; a signature for shop A can never mark shop B paid.
-router.post(
-  "/webhooks/razorpay/:tenantKey",
-  asyncHandler(async (req, res) => {
-    const { Tenant } = require("../../database/index");
-    const key = String(req.params.tenantKey || "").trim().toLowerCase();
-    const tenant = await Tenant.findOne({
-      where: { slug: key, status: "active" },
-      attributes: ["id", "name", "slug"],
-      raw: true,
-    });
-    if (!tenant) {
-      return res.status(404).json({ success: false, message: "Shop not found" });
-    }
-    await runWithTenant(
-      tenant.id,
-      () => require("../../modules/storefront/catalog.controller").razorpayWebhook(req, res),
-      { shopName: tenant.name },
-    );
-  }),
-);
+// ─── Razorpay webhooks (modules/payment/payment.webhook.js) ───────────────────
+// Razorpay calls the API host, so these run before tenant resolution. The shop comes from
+// the Razorpay order the event is about; the body is verified with the secret of the
+// account that took the payment, so a signature for shop A can never mark shop B paid.
+router.post("/webhooks/razorpay", require("../../modules/payment/payment.webhook"));
+router.post("/webhooks/razorpay/:tenantKey", require("../../modules/payment/payment.webhook"));
 
 router.use(resolveTenant, stripTenant, clampPaging);
 
@@ -46,6 +29,9 @@ router.use("/storefront", require("../../modules/storefront/storefront.routes"))
 
 // Staff auth
 router.use("/auth", require("../../modules/auth/auth.routes"));
+
+// The shop's own subscription (read-only; open even after the plan has ended)
+router.use("/subscription", authenticate, require("../../modules/subscription/subscription.routes"));
 
 // Tenant Admin — order on every mount: authenticate → requireModule → (route) authorize
 // moduleKey: one key, or an array = any of these modules (shared lookups)
@@ -64,6 +50,8 @@ router.use("/audit-log", ...admin("audit_log"), require("../../modules/auditLog/
 router.use("/modules", ...admin("settings"), require("../../modules/tenantModules/tenantModules.routes"));
 // Settings sections check their own module (theme → website, payments → online_payments, ...)
 router.use("/settings", authenticate, require("../../modules/settings/settings.routes"));
+// Online payments: account status and this shop's transactions (modules/payment)
+router.use("/online-payments", ...admin("online_payments"), require("../../modules/payment/payment.routes").shop);
 
 // ─── MySkin business modules (copied; tenant scope via database/tenantScope.js) ───
 const r = (file) => require(`../../modules/${file}`);

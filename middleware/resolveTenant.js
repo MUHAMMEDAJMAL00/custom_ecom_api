@@ -5,6 +5,7 @@ const env = require("../config/env");
 const { TENANT_STATUS } = require("../config/constants");
 const AppError = require("../utils/AppError");
 const { runWithTenant } = require("../utils/tenantContext");
+const subscriptionStatus = require("../modules/platform/subscriptions/status");
 
 // Finds the tenant for a request before any tenant data is touched (task1.md §7.2).
 // Production: from the Host header, via verified tenant_domains rows only.
@@ -65,8 +66,16 @@ async function tenantIdForSlug(slug) {
 async function loadTenant(tenantId) {
   const hit = cached(tenantCache, tenantId);
   if (hit) return hit.tenant;
-  const { Tenant } = require("../database/index");
+  const { Tenant, TenantSubscription } = require("../database/index");
   const tenant = await Tenant.findByPk(tenantId, { attributes: TENANT_ATTRIBUTES, raw: true });
+  if (tenant) {
+    // Cached with the shop; status is worked out per request from the dates
+    tenant.subscription = await TenantSubscription.findOne({
+      where: { tenant_id: tenantId },
+      attributes: ["ends_at", "grace_days", "trial_ends_at", "cancelled_at"],
+      raw: true,
+    });
+  }
   tenantCache.set(tenantId, { tenant, expires: Date.now() + CACHE_MS });
   return tenant;
 }
@@ -102,10 +111,29 @@ function assertUsable(tenant) {
   }
 }
 
+// While a shop's plan has ended, staff can still sign in and read their own subscription
+// (the admin then shows "Your plan has ended"); everything else is closed.
+const OPEN_WHEN_ENDED = [/^\/auth(\/|$)/, /^\/subscription(\/|$)/];
+
+/** Throws 402 subscription_expired once the subscription has ended (after grace) or was cancelled. */
+function assertSubscription(req, tenant) {
+  if (subscriptionStatus.isUsable(tenant.subscription)) return;
+  if (OPEN_WHEN_ENDED.some((rule) => rule.test(req.path))) return;
+  const storefront = req.path.startsWith("/storefront") || req.path.startsWith("/seller");
+  throw new AppError(
+    storefront
+      ? "This shop is temporarily unavailable. Please check back later."
+      : "Your plan has ended. Contact the platform team to renew it.",
+    402,
+    "subscription_expired",
+  );
+}
+
 async function resolveTenant(req, res, next) {
   try {
     const tenant = await findTenantForRequest(req);
     assertUsable(tenant);
+    assertSubscription(req, tenant);
     req.tenant = tenant;
     req.tenantId = tenant.id;
   } catch (err) {

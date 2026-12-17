@@ -32,6 +32,9 @@ const ownerOnly = requirePlatformRole(PLATFORM_ROLES.OWNER);
 
 router.use("/tenants", require("./tenants/tenants.routes"));
 router.use("/modules", require("./modules/modules.routes").router);
+router.use("/plans", require("./subscriptions/plans.routes"));
+router.use("/billing", require("./subscriptions/billing.routes"));
+router.use("/payments", require("../payment/payment.routes").platform);
 
 // User and RBAC management are locked to the Super Admin role. Permission
 // checks alone are not enough here: a custom role with users/roles permissions

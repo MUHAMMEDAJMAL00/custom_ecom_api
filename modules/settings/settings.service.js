@@ -42,6 +42,7 @@ async function putSetting(tenantId, key, input, { transaction } = {}) {
   if (error) throw new AppError(error.details[0].message, 400);
 
   const secretFields = def.secretFields || [];
+  const plain = {};
   if (secretFields.length) {
     const stored = await readStored(tenantId, key, transaction);
     for (const field of secretFields) {
@@ -49,10 +50,14 @@ async function putSetting(tenantId, key, input, { transaction } = {}) {
         if (stored[field]) value[field] = stored[field];
         else delete value[field];
       } else {
+        plain[field] = value[field];
         value[field] = encrypt(value[field]);
       }
+      if (value[field] && plain[field] === undefined) plain[field] = decrypt(value[field]);
     }
   }
+  // Rules that need the whole saved value, secrets included (e.g. Razorpay test/live keys)
+  if (def.check) def.check({ ...value, ...plain });
 
   await TenantSetting.upsert(
     { tenant_id: tenantId, setting_key: key, value, is_secret: secretFields.length > 0 },

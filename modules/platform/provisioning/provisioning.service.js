@@ -26,6 +26,7 @@ const { SYSTEM_ROLES, defaultPermissionsFor } = require("../../roles/role-defaul
 const settingsService = require("../../settings/settings.service");
 const { DEFAULT_THEME } = require("../../settings/theme");
 const audit = require("../audit/platform-audit.service");
+const subscriptions = require("../subscriptions/subscriptions.service");
 const { seedBranchAccounts } = require("../../accounting/chartOfAccounts.seed");
 const { seedStarterContent } = require("./starter.service");
 const { ensureTemplateSections } = require("../../homeSections/homeSections.service");
@@ -47,6 +48,7 @@ const STEPS = [
   { key: "accounting", label: "Seed chart of accounts" },
   { key: "owner", label: "Create owner account" },
   { key: "domains", label: "Register domains" },
+  { key: "subscription", label: "Start subscription" },
   { key: "media", label: "Create media folder" },
   { key: "starter", label: "Starter content" },
   { key: "activate", label: "Activate shop" },
@@ -327,9 +329,17 @@ async function runProvisioning(tenant, payload, { ownerPassword, req }) {
           type: "custom",
           is_primary: false,
           verify_token: randomToken(16),
+          // Same rule as the Domains screen: trusted unless CUSTOM_DOMAIN_TXT_CHECK=true
+          verified_at: env.platform.customDomainTxtCheck ? null : new Date(),
         }, opts);
       }
       mark(current, "done");
+
+      // Step: subscription (from the chosen plan template, else the default plan)
+      current = "subscription";
+      failpoint(current);
+      const subscription = await subscriptions.startForTenant(tenant.id, payload.subscription || {}, req, opts.transaction);
+      mark(current, "done", `${subscription.plan_name}${subscription.ends_at ? `, ends ${new Date(subscription.ends_at).toISOString().slice(0, 10)}` : ", no end date"}`);
 
       return {
         username: owner.username,

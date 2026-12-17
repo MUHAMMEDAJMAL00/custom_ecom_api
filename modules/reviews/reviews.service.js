@@ -252,7 +252,7 @@ const adminList = async ({ page = 1, limit = 20, status, rating, search, product
   const { count, rows } = await ProductReview.findAndCountAll({
     where,
     include: [
-      { model: Product, attributes: ["id", "name", "image_url"] },
+      { model: Product, attributes: ["id", "public_id", "name", "image_url"] },
       { model: Customer, attributes: ["id", "name", "email", "phone"] },
     ],
     order: [["created_at", "DESC"]],

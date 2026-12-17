@@ -18,6 +18,9 @@ async function startServer() {
       server.once("error", reject);
     });
 
+    // Plan reminder emails (7, 3, 1 days before and when it ends), checked hourly
+    require("./services/subscription-alerts.service").start();
+
     console.log(`✓ Platform API running → http://localhost:${env.port}`);
     console.log(`✓ Environment → ${env.node_env}`);
     console.log(`✓ Tenants → <slug>.${env.platform.rootDomain}${env.platform.allowTenantHeader ? " (or X-Tenant header in development)" : ""}`);

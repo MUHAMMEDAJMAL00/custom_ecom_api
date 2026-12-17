@@ -16,6 +16,14 @@ const PlatformAuditLog = require("../modules/platform/audit/platform_audit_log.m
 const PlatformRole = require("../modules/platform/rbac/platform_role.model")(sequelize);
 const PlatformPermission = require("../modules/platform/rbac/platform_permission.model")(sequelize);
 const PlatformRolePermission = require("../modules/platform/rbac/platform_role_permission.model")(sequelize);
+const Plan = require("../modules/platform/subscriptions/plan.model")(sequelize);
+const TenantSubscription = require("../modules/platform/subscriptions/tenant_subscription.model")(sequelize);
+const SubscriptionEvent = require("../modules/platform/subscriptions/subscription_event.model")(sequelize);
+const SubscriptionPayment = require("../modules/platform/subscriptions/subscription_payment.model")(sequelize);
+const SubscriptionInvoice = require("../modules/platform/subscriptions/subscription_invoice.model")(sequelize);
+const SubscriptionNotification = require("../modules/platform/subscriptions/subscription_notification.model")(sequelize);
+const InvoiceSequence = require("../modules/platform/subscriptions/invoice_sequence.model")(sequelize);
+const PlatformSetting = require("../modules/platform/subscriptions/platform_setting.model")(sequelize);
 
 // --- Tenant core (MySkin tables + tenant_id) ------------------------------------
 const Store = require("../modules/stores/stores.model")(sequelize);
@@ -110,6 +118,8 @@ const SellerPayout = require("../modules/sellers/seller_payout.model")(sequelize
 const SellerClawback = require("../modules/sellers/seller_clawback.model")(sequelize);
 const OrderNotificationLog = require("../modules/order-notifications/order_notification_log.model")(sequelize);
 const RazorpayOrder = require("../modules/storefront/razorpay_order.model")(sequelize);
+const PaymentWebhookEvent = require("../modules/payment/payment_webhook_event.model")(sequelize);
+const PaymentCustomer = require("../modules/payment/payment_customer.model")(sequelize);
 const NewsletterSubscriber = require("../modules/storefront/newsletter_subscriber.model")(sequelize);
 
 const models = {
@@ -213,7 +223,17 @@ const models = {
   SellerClawback,
   OrderNotificationLog,
   RazorpayOrder,
+  PaymentWebhookEvent,
+  PaymentCustomer,
   NewsletterSubscriber,
+  Plan,
+  TenantSubscription,
+  SubscriptionEvent,
+  SubscriptionPayment,
+  SubscriptionInvoice,
+  SubscriptionNotification,
+  InvoiceSequence,
+  PlatformSetting,
 };
 
 Object.values(models).forEach((model) => {

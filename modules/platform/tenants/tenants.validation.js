@@ -54,6 +54,14 @@ const createTenant = Joi.object({
     subdomain: slug.allow("", null),
     custom_domain: Joi.string().trim().lowercase().max(253).allow("", null),
   }).default({}),
+  // Plan template to start the shop's subscription from; values here override it.
+  // Left out: the default plan (or Free with no end date when there is none).
+  subscription: Joi.object({
+    plan_id: Joi.alternatives(Joi.number().integer(), Joi.string().trim().max(32)).allow(null),
+    price: Joi.number().min(0).max(99999999).precision(2),
+    ends_at: Joi.date().iso().allow(null),
+    notes: Joi.string().trim().max(1000).allow("", null),
+  }).default({}),
 });
 
 const checkSlug = Joi.object({ slug: Joi.string().trim().max(60).required() });
@@ -79,8 +87,9 @@ const addDomain = Joi.object({ domain: Joi.string().trim().max(253).required() }
 // Either make the domain primary, or rename a platform subdomain ("voltix" or "voltix.<root>")
 const updateDomain = Joi.object({
   is_primary: Joi.boolean().valid(true),
+  domain: Joi.string().trim().lowercase().max(253),
   subdomain: Joi.string().trim().lowercase().max(253),
-}).xor("is_primary", "subdomain");
+}).xor("is_primary", "domain", "subdomain");
 
 // Shop roles from the shop edit screen (same name rule as the shop's own roles screen)
 const roleName = Joi.string().trim().pattern(/^[a-z0-9_ -]+$/i).min(2).max(50)

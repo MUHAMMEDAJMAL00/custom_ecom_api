@@ -1,7 +1,8 @@
 "use strict";
 
 const { Op } = require("sequelize");
-const { sequelize, Tenant, TenantDomain, PlatformModule } = require("../../../database/index");
+const { sequelize, Tenant, TenantDomain, PlatformModule, TenantSubscription } = require("../../../database/index");
+const { present } = require("../subscriptions/status");
 const { TENANT_STATUS } = require("../../../config/constants");
 const { usageCounts } = require("../modules/modules.routes");
 
@@ -71,6 +72,8 @@ async function overview() {
     }),
   ]);
 
+  const subscriptions = await subscriptionSummary();
+
   const signupCounts = new Map(days.map((day) => [localDateKey(day), 0]));
   for (const row of signups) {
     const key = localDateKey(row.created_at);
@@ -89,7 +92,36 @@ async function overview() {
       ...unverified.map((d) => ({ tenant_id: d.tenant_id, type: "domain_unverified", detail: d.domain })),
     ],
     module_usage: modules.map((m) => ({ key: m.key, label: m.label, tenants: usage.get(m.key) || 0 })),
+    subscriptions,
   };
+}
+
+/** Plan counts and the shops that need a renewal soon (ending in 7 days, in grace, ended). */
+async function subscriptionSummary() {
+  const rows = await TenantSubscription.findAll({
+    include: [{ model: Tenant, attributes: ["name", "slug", "public_id", "status"], where: { status: { [Op.ne]: TENANT_STATUS.DELETED } }, required: true }],
+  });
+  const counts = { ending_soon: 0, trial: 0, grace: 0, expired: 0, cancelled: 0 };
+  const attention = [];
+  for (const row of rows) {
+    const sub = present(row);
+    if (sub.ending_soon) counts.ending_soon += 1;
+    if (sub.status === "trial") counts.trial += 1;
+    if (counts[sub.status] !== undefined && sub.status !== "trial") counts[sub.status] += 1;
+    if (sub.ending_soon || ["grace", "expired"].includes(sub.status)) {
+      attention.push({
+        name: row.Tenant.name,
+        slug: row.Tenant.slug,
+        public_id: row.Tenant.public_id,
+        plan_name: sub.plan_name,
+        status: sub.status,
+        ends_at: sub.ends_at,
+        days_left: sub.days_left,
+      });
+    }
+  }
+  attention.sort((a, b) => new Date(a.ends_at) - new Date(b.ends_at));
+  return { counts, attention: attention.slice(0, 20) };
 }
 
 module.exports = { overview };

@@ -442,7 +442,14 @@ test("hosts resolve through verified domains only", async () => {
   assert.equal((await findTenantForRequest(req("alpha.platform.test:443"))).slug, "alpha");
   assert.equal(await findTenantForRequest(req("nobody.platform.test")), null);
 
-  const added = await api("POST", `/platform/tenants/${shops.alpha.id}/domains`, { token: platformToken, body: { domain: "shop.alpha-client.com" } });
+  // Custom domains are trusted on add unless the TXT check is on (CUSTOM_DOMAIN_TXT_CHECK)
+  process.env.CUSTOM_DOMAIN_TXT_CHECK = "true";
+  let added;
+  try {
+    added = await api("POST", `/platform/tenants/${shops.alpha.id}/domains`, { token: platformToken, body: { domain: "shop.alpha-client.com" } });
+  } finally {
+    delete process.env.CUSTOM_DOMAIN_TXT_CHECK;
+  }
   assert.equal(added.status, 201);
   assert.equal(await findTenantForRequest(req("shop.alpha-client.com")), null, "unverified domains do not resolve");
 });

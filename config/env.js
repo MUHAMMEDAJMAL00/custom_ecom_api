@@ -68,6 +68,11 @@ module.exports = {
     // On these hosts only, the shop comes from X-Tenant / ?tenant=; logins and tokens
     // stay per shop, so this only chooses which shop's sign-in page and API answer.
     adminHosts: (process.env.ADMIN_HOSTS || "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean),
+    // Only Super Admin can attach a domain, so a custom domain works as soon as it is added.
+    // CUSTOM_DOMAIN_TXT_CHECK=true asks for the _platform-verify TXT record first instead.
+    get customDomainTxtCheck() {
+      return process.env.CUSTOM_DOMAIN_TXT_CHECK === "true";
+    },
   },
 
   uploadsDir: path.join(__dirname, "../uploads"),

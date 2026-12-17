@@ -5,7 +5,7 @@
 // is resolved here so client-side values can never change what a customer is charged.
 
 const { Op } = require("sequelize");
-const { Product, ProductVariant, StoreProductPrice, Discount, Sale } = require("../../database/index");
+const { Product, ProductVariant, ProductInventory, Store, StoreProductPrice, Discount, Sale } = require("../../database/index");
 const { calculateItem } = require("../sales/sales.service");
 const { isPubliclyVisible } = require("../products/products.service");
 const { validateDiscountCode } = require("../discounts/discount.service");
@@ -165,4 +165,32 @@ const quote = async ({ customer, items, coupon_code }) => {
   };
 };
 
-module.exports = { quote, priceLines };
+/**
+ * Same stock rule createSale applies to online orders, run before an online payment is
+ * opened so a customer is never charged for an order that cannot be created.
+ * Service products are not stocked; a product with no inventory row counts as zero.
+ */
+const assertInStock = async (store_id, lines) => {
+  const store = await Store.findByPk(store_id, { attributes: ["id", "allow_negative_stock"] });
+  if (store && store.allow_negative_stock) return;
+  // The same product can appear on several lines; add their quantities up
+  const wanted = new Map();
+  for (const l of lines) {
+    const key = `${l.product_id}:${l.variant_id || 0}`;
+    const prev = wanted.get(key);
+    wanted.set(key, { ...l, quantity: (prev ? prev.quantity : 0) + l.quantity });
+  }
+  for (const l of wanted.values()) {
+    const product = await Product.findByPk(l.product_id, { attributes: ["id", "is_service"] });
+    if (product && product.is_service) continue;
+    const inventory = await ProductInventory.findOne({
+      where: { product_id: l.product_id, variant_id: l.variant_id || null, store_id },
+      attributes: ["quantity"],
+    });
+    const available = inventory ? parseFloat(inventory.quantity) : 0;
+    if (available <= 0) throw new AppError(`${l.name} is out of stock`, 400);
+    if (available < l.quantity) throw new AppError(`Only ${available} of ${l.name} left in stock`, 400);
+  }
+};
+
+module.exports = { quote, priceLines, assertInStock };

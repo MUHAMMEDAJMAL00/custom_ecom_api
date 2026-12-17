@@ -1,7 +1,6 @@
 "use strict";
 const { currentShopName, currentTenantId } = require("../../utils/tenantContext");
 
-const crypto = require("crypto");
 const categoryService = require("../categories/categories.service");
 const productService = require("../products/products.service");
 const salesService = require("../sales/sales.service");
@@ -20,7 +19,6 @@ const {
   ProductVariant,
   User,
   Role,
-  RazorpayOrder,
   Discount,
   NewsletterSubscriber,
   Category,
@@ -28,7 +26,8 @@ const {
 } = require("../../database/index");
 const { Op } = require("sequelize");
 const AppError = require("../../utils/AppError");
-const razorpay = require("./razorpay.service");
+const paymentService = require("../payment/payment.service");
+const stockService = require("./stock.service");
 const { parsePublicRef } = require("../../utils/publicId");
 
 // Public list endpoints never return more than this many rows per page
@@ -196,8 +195,9 @@ const getProducts = async (req, res, next) => {
       });
       data = data.map((p) => {
         const { Variants, ...plain } = productService.toPublicProduct(p);
-        return { ...plain, variants: variantMap[p.id] || [] };
+        return { ...plain, variants: (variantMap[p.id] || []).map((v) => v.toJSON()) };
       });
+      await stockService.attachStock(data);
     }
 
     res.json({ success: true, total: result.total || data.length, page: Number(page), limit: Number(limit), total_pages: Math.ceil((result.total || data.length) / Number(limit)), data, ...(offer ? { offer } : {}) });
@@ -217,7 +217,8 @@ const getProduct = async (req, res, next) => {
       where: { product_id: prod.id, is_active: 1 },
       attributes: PUBLIC_VARIANT_FIELDS,
     });
-    prod.variants = variants || [];
+    prod.variants = (variants || []).map((v) => v.toJSON());
+    await stockService.attachStock([prod]);
     prod.offers = await websiteOffers.offersForProduct(product);
     res.json({ success: true, data: prod });
   } catch (err) { next(err); }
@@ -270,15 +271,6 @@ const getCheckoutQuote = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
-// Fingerprint of the cart a Razorpay order was opened for
-const cartHash = (items, coupon_code) => {
-  const lines = (items || [])
-    .map((i) => [Number(i.product_id), i.variant_id ? Number(i.variant_id) : null, Number(i.quantity)])
-    .sort((a, b) => a[0] - b[0] || (a[1] || 0) - (b[1] || 0));
-  const code = (coupon_code || "").trim().toUpperCase();
-  return crypto.createHash("sha256").update(JSON.stringify({ lines, code })).digest("hex");
-};
-
 // Delivery address the customer picked, trimmed to the fields the sale stores
 const shippingSnapshot = (a) => ({
   name: a.name.trim(),
@@ -289,72 +281,6 @@ const shippingSnapshot = (a) => ({
   postal_code: a.postal_code.trim(),
   country: (a.country || "India").trim(),
 });
-
-/**
- * Confirms an online payment really paid for this cart, and claims it so it can never
- * pay for another order. Returns the claimed RazorpayOrder row.
- */
-const claimOnlinePayment = async ({ customer, body, amount }) => {
-  const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = body;
-  if (!razorpay_order_id) throw new AppError("Payment details are missing", 400);
-
-  const rzpOrder = await RazorpayOrder.findOne({ where: { razorpay_order_id, customer_id: customer.id } });
-  if (!rzpOrder) throw new AppError("Payment not recognised", 400);
-  if (rzpOrder.status === "used") throw new AppError("This payment has already been used for an order", 409);
-  if (rzpOrder.cart_hash !== cartHash(body.items, body.coupon_code) || rzpOrder.amount !== Math.round(amount * 100)) {
-    throw new AppError("Your cart changed after payment. Please contact support with your payment id.", 409);
-  }
-
-  let paymentId = null;
-  let payment = null;
-  if (rzpOrder.is_mock) {
-    if (!razorpay.mockAllowed()) throw new AppError("Payment not recognised", 400);
-  } else {
-    if (!razorpay_payment_id || !razorpay_signature) throw new AppError("Payment details are missing", 400);
-    if (!(await razorpay.verifyCheckoutSignature(razorpay_order_id, razorpay_payment_id, razorpay_signature))) {
-      throw new AppError("Payment verification failed", 400);
-    }
-    payment = await razorpay.fetchPayment(razorpay_payment_id);
-    if (payment.order_id !== razorpay_order_id
-      || Number(payment.amount) !== rzpOrder.amount
-      || !["captured", "authorized"].includes(payment.status)) {
-      throw new AppError("Payment was not completed", 400);
-    }
-    paymentId = razorpay_payment_id;
-  }
-
-  // Single use: only one request can move the row out of created/captured
-  const [claimed] = await RazorpayOrder.update(
-    { status: "used", razorpay_payment_id: paymentId },
-    { where: { id: rzpOrder.id, status: ["created", "captured"] } },
-  );
-  if (!claimed) throw new AppError("This payment has already been used for an order", 409);
-
-  // An authorized payment is only a hold: capture it so it settles (and can be refunded)
-  if (payment && payment.status === "authorized") {
-    try {
-      await razorpay.capturePayment(paymentId, rzpOrder.amount);
-    } catch (err) {
-      // Not captured: let the customer retry with the same payment
-      await RazorpayOrder.update({ status: "created" }, { where: { id: rzpOrder.id, sale_id: null } }).catch(() => {});
-      throw err;
-    }
-  }
-  rzpOrder.razorpay_payment_id = paymentId;
-  return rzpOrder;
-};
-
-// The order could not be created after the customer paid: give the money back now
-// instead of leaving it for support. Failures are logged and the row stays "captured".
-const refundUnfulfilledPayment = async (rzpOrder, reason) => {
-  if (!rzpOrder || rzpOrder.is_mock || !rzpOrder.razorpay_payment_id) return;
-  try {
-    await razorpay.refundPayment(rzpOrder.razorpay_payment_id, rzpOrder.amount);
-    await RazorpayOrder.update({ status: "refunded" }, { where: { id: rzpOrder.id, sale_id: null } });
-  } catch (err) {
-    console.error(`[checkout] auto-refund failed for payment ${rzpOrder.razorpay_payment_id} (${reason}): ${err.message}`);
-  }
-};
 
 // ─── Place Order (authenticated customer) ─────────────────────────────────────
 const placeOrder = async (req, res, next) => {
@@ -370,7 +296,10 @@ const placeOrder = async (req, res, next) => {
 
     const isOnline = payment_method === "online";
     if (isOnline) {
-      claimedPayment = await claimOnlinePayment({ customer, body: req.body, amount: priced.total });
+      // Same payment sent twice (double click, retry): answer with the order it already made
+      const existing = await paymentService.orderForRepeatedCallback({ customer, body: req.body });
+      if (existing) return res.status(200).json({ success: true, data: existing, duplicate: true });
+      claimedPayment = await paymentService.claimPayment({ customer, body: req.body, amount: priced.total });
     }
 
     const payments = isOnline
@@ -409,73 +338,45 @@ const placeOrder = async (req, res, next) => {
     // sales.user_id references staff users, not customers: record online orders under
     // the configured online-order user (or the first active admin).
     const result = await salesService.createSale(saleData, await onlineOrderUserId(), { trustedPrices: true });
-    if (claimedPayment) await claimedPayment.update({ sale_id: result.id });
+    if (claimedPayment) await paymentService.linkToOrder(claimedPayment, result.id);
     orderNotifications.notifyInBackground(result.id, "placed");
     res.status(201).json({ success: true, data: result });
   } catch (err) {
     // The order failed after the payment was claimed: free the row and refund the customer
-    if (claimedPayment) {
-      await RazorpayOrder.update({ status: "captured" }, { where: { id: claimedPayment.id, sale_id: null } }).catch(() => {});
-      await refundUnfulfilledPayment(claimedPayment, err.message);
-    }
+    if (claimedPayment) await paymentService.refundUnfulfilled(claimedPayment, err.message);
     next(err);
   }
 };
 
-// ─── Razorpay Order Creation ──────────────────────────────────────────────────
+// ─── Razorpay order creation (modules/payment) ────────────────────────────────
 const createRazorpayOrder = async (req, res, next) => {
   try {
     const customer = await loadCheckoutCustomer(req, res);
     if (!customer) return;
     // Charge the server-calculated total for these items/coupon, never a client amount.
-    const { total } = await checkoutService.quote({ customer, items: req.body.items, coupon_code: req.body.coupon_code });
-    if (!total || total <= 0) {
-      return res.status(400).json({ success: false, message: "Invalid amount" });
-    }
-    const amount = Math.round(total * 100);
-    const currency = "INR";
-
-    let orderId;
-    let isMock = false;
-    if (await razorpay.isConfigured()) {
-      const order = await razorpay.createOrder({ amount, currency, receipt: `c${customer.id}_${Date.now()}` });
-      orderId = order.id;
-    } else if (razorpay.mockAllowed()) {
-      orderId = `mock_order_${customer.id}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
-      isMock = true;
-    } else {
-      return res.status(503).json({ success: false, message: "Online payment is not available right now. Please choose Cash on Delivery." });
-    }
-
-    await RazorpayOrder.create({
-      razorpay_order_id: orderId,
-      customer_id: customer.id,
-      store_id: customer.store_id,
-      amount,
-      cart_hash: cartHash(req.body.items, req.body.coupon_code),
-      is_mock: isMock ? 1 : 0,
-    });
-
-    // The browser opens Razorpay Checkout with this public key id (never the secret)
-    res.json({ success: true, data: { id: orderId, amount, currency, mock: isMock, key: isMock ? null : await razorpay.keyId() } });
+    const { total, lines } = await checkoutService.quote({ customer, items: req.body.items, coupon_code: req.body.coupon_code });
+    // Refuse before taking money: the order itself would fail on stock after payment
+    await checkoutService.assertInStock(customer.store_id, lines);
+    const data = await paymentService.startPayment({ customer, items: req.body.items, couponCode: req.body.coupon_code, total, shop: req.tenant });
+    res.json({ success: true, data });
   } catch (err) { next(err); }
 };
 
-// ─── Razorpay webhook: records payments captured without an order ─────────────
-// If the customer closes the browser after paying, the payment shows up here as
-// "captured" with no sale_id, so support can find and refund or fulfil it.
-const razorpayWebhook = async (req, res) => {
-  if (!(await razorpay.verifyWebhookSignature(req.rawBody, req.headers["x-razorpay-signature"]))) {
-    return res.status(400).json({ success: false, message: "Invalid signature" });
-  }
-  const payment = req.body?.payload?.payment?.entity;
-  if (req.body?.event === "payment.captured" && payment?.order_id) {
-    await RazorpayOrder.update(
-      { status: "captured", razorpay_payment_id: payment.id },
-      { where: { razorpay_order_id: payment.order_id, status: "created" } },
-    ).catch((err) => console.error(`[razorpay-webhook] order ${payment.order_id}: ${err.message}`));
-  }
-  res.json({ success: true });
+// Checkout failed or was closed in the browser: recorded, never marks anything paid
+const reportRazorpayFailure = async (req, res, next) => {
+  try {
+    const customer = await loadCheckoutCustomer(req, res);
+    if (!customer) return;
+    const data = await paymentService.reportFailure({
+      customer,
+      orderId: req.params.orderId,
+      kind: req.body.kind,
+      code: req.body.code,
+      description: req.body.description,
+      paymentId: req.body.payment_id,
+    });
+    res.json({ success: true, data });
+  } catch (err) { next(err); }
 };
 
 // ─── Cancel My Order (authenticated customer) ─────────────────────────────────
@@ -598,5 +499,5 @@ const getStoreInfo = async (req, res, next) => {
 module.exports = {
   getCategories, getCategory, getBrands, getBrand, getBanners, getOfferStrips, getHomeSections, getTheme, getProducts, getProduct,
   getCheckoutQuote, placeOrder, getMyOrders, getMyOrderById, cancelMyOrder,
-  createRazorpayOrder, razorpayWebhook, requestReturn, getStoreInfo, getOffer, subscribeNewsletter,
+  createRazorpayOrder, reportRazorpayFailure, requestReturn, getStoreInfo, getOffer, subscribeNewsletter,
 };
